@@ -2,9 +2,33 @@
 
 from fastapi.testclient import TestClient
 
+from app.db import get_session
+from app.domain.errors import HTTP_STATUS, ErrorCode
 from app.main import app
 
 client = TestClient(app)
+
+
+def test_every_error_code_has_an_http_status():
+    # A code missing from HTTP_STATUS would turn its clean 4xx into a 500.
+    assert set(HTTP_STATUS) == set(ErrorCode)
+
+
+def test_unexpected_error_uses_the_error_shape_without_leaking_details():
+    def broken_session():
+        raise RuntimeError("database password is hunter2")
+        yield
+
+    app.dependency_overrides[get_session] = broken_session
+    try:
+        response = TestClient(app, raise_server_exceptions=False).get("/products")
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 500
+    assert response.json() == {
+        "error": {"code": "INTERNAL_ERROR", "message": "Internal server error.", "details": {}}
+    }
 
 
 def test_unknown_route_uses_the_error_shape():

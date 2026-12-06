@@ -52,3 +52,11 @@ def handle_validation_error(request: Request, exc: RequestValidationError) -> JS
 def handle_http_error(request: Request, exc: StarletteHTTPException) -> JSONResponse:
     code = HTTPStatus(exc.status_code).name
     return error_response(exc.status_code, code, str(exc.detail), headers=exc.headers)
+
+
+# Anything unexpected (a bug, a lost database connection). The message is fixed so that
+# no internal detail leaks; Starlette re-raises the exception afterwards, so the server
+# log still has the traceback.
+@app.exception_handler(Exception)
+def handle_unexpected_error(request: Request, exc: Exception) -> JSONResponse:
+    return error_response(500, "INTERNAL_ERROR", "Internal server error.")

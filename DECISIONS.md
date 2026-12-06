@@ -152,7 +152,8 @@ Example: a $19.99 order with a 10% coupon. The exact discount is $1.999, so the 
 
 The full list of codes, with the details each one carries, is in [docs/API.md](docs/API.md#errors).
 
-- **One shape for every error:** `{"error": {"code", "message", "details"}}`. That includes validation errors, unknown routes (404) and wrong methods (405), which FastAPI would otherwise return as `{"detail": ...}`. A client needs one parser.
+- **One shape for every error:** `{"error": {"code", "message", "details"}}`. That includes validation errors, unknown routes (404) and wrong methods (405), which FastAPI would otherwise return as `{"detail": ...}`, and unexpected failures (500 `INTERNAL_ERROR`), which would otherwise be plain text. A client needs one parser.
+- **A 500 says nothing about the cause.** Its message is fixed and its `details` are empty, so no internal information (SQL, file paths, secrets) leaks to a client. The traceback still goes to the server log.
 - **`code` is the contract.** Codes are stable upper-case names in `ErrorCode` (`app/domain/errors.py`). `message` is for people and can change. `details` carries what a client needs to act, such as `requested` and `available` for `INSUFFICIENT_STOCK`.
 - **The status says what kind of failure it is.** 404: the id in the path does not exist. 422: the input can never be valid as sent. 409: the input is valid, but conflicts with the current state (out of stock, cart already checked out), so it may succeed later. The mapping from code to status is one table, `HTTP_STATUS`, next to the codes.
 - **Services raise, `main.py` translates.** A service raises `DomainError(code, message, details)`, and one exception handler turns it into the response. Services know nothing about HTTP, and routes have no error handling of their own.

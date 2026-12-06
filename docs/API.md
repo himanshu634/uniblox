@@ -39,6 +39,7 @@ Clients branch on `code`. `message` is for people and can change. `details` hold
 | 404 | The id in the path does not exist | `CART_NOT_FOUND`, `PRODUCT_NOT_FOUND` |
 | 409 | The request is valid, but conflicts with the current state. It may succeed later or after a change. | `INSUFFICIENT_STOCK`, `CART_ALREADY_CHECKED_OUT` |
 | 422 | The request can never be valid as sent | `VALIDATION_ERROR` |
+| 500 | An unexpected server failure. The message is fixed and `details` is empty; the cause is in the server log. | `INTERNAL_ERROR` |
 
 `VALIDATION_ERROR` lists each bad field in `details.errors`, as `{"field": "body.quantity", "message": "..."}`. The field is `path.<name>` or `body.<name>`. An unknown route returns `404 NOT_FOUND`, and a wrong method returns `405 METHOD_NOT_ALLOWED`, in the same shape.
 
