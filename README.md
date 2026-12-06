@@ -2,7 +2,7 @@
 
 A backend for an ecommerce store. Customers create carts and check out, and every nth order makes a discount coupon available. The brief is in [assignment.md](assignment.md), and the draft design is in [docs/LLD.md](docs/LLD.md).
 
-**Status:** project scaffold only. The API has a single `GET /health` endpoint so far.
+**Status:** the database schema and migrations are done. The API has a single `GET /health` endpoint so far.
 
 ## Stack
 
@@ -23,7 +23,7 @@ No private services or credentials are needed.
 ## Quick start
 
 ```bash
-make setup   # install dependencies, create .env, start Postgres in Docker
+make setup   # install dependencies, create .env, start Postgres in Docker, apply migrations
 make dev     # start the API on http://localhost:8000
 ```
 
@@ -38,14 +38,17 @@ Run `make` (or `make help`) to list them.
 
 | Command | What it does |
 |---|---|
-| `make setup` | First-time setup: `install`, `env` and `db-up` |
+| `make setup` | First-time setup: `install`, `env`, `db-up` and `migrate` |
 | `make install` | Install dependencies into `.venv` (`uv sync`) |
 | `make env` | Copy `.env.example` to `.env`. An existing `.env` is kept. |
 | `make db-up` | Build the database image, start Postgres and wait until it is ready |
 | `make db-down` | Stop Postgres. The data is kept. |
-| `make db-reset` | Delete the database volume and start an empty Postgres |
+| `make db-reset` | Delete the database volume, start an empty Postgres and apply the migrations |
 | `make db-logs` | Follow the Postgres logs |
 | `make db-shell` | Open `psql` in the database container |
+| `make migrate` | Apply all migrations to the dev database |
+| `make migration M="<what changed>"` | Generate a migration from changes in `app/models.py` |
+| `make downgrade` | Undo the last migration on the dev database |
 | `make dev` | Run the API with auto-reload |
 | `make run` | Run the API without reload |
 | `make test` | Run the full test suite |
@@ -64,6 +67,19 @@ Run `make` (or `make help`) to list them.
 
 The user and password are both `uniblox`. They are for local development only. Data is stored in the `db-data` Docker volume. If you change an init script, run `make db-reset` so that it runs again.
 
+### Schema and migrations
+
+The tables are defined in [app/models.py](app/models.py) and created by the Alembic migrations in [migrations/versions](migrations/versions). Alembic is configured in `pyproject.toml` and reads `DATABASE_URL`.
+
+| Table | Holds |
+|---|---|
+| `products` | name, current unit price, stock |
+| `carts`, `cart_items` | a cart's status (`OPEN` or `CHECKED_OUT`) and its lines |
+| `orders`, `order_items` | totals, the coupon used, and a copy of each line's name and price at checkout |
+| `coupons` | code, milestone, percent off, and when it was redeemed |
+
+Money is stored as integer cents. Constraints in the database refuse data that breaks a rule, even if the code has a bug: stock below zero, a second order for one cart, a second use of one coupon, two coupons for one milestone, and totals that do not add up. To change the schema, edit `app/models.py`, run `make migration M="..."`, read the generated file, then run `make migrate`.
+
 If port 5432 is already in use, stop the other Postgres, or change the host port in `compose.yaml` and in `.env`.
 
 ## Configuration
@@ -77,19 +93,26 @@ Settings are read from `.env`. [.env.example](.env.example) has the defaults.
 | `COUPON_EVERY_N` | `5` | A coupon becomes available after every nth placed order (`n`) |
 | `COUPON_PERCENT_X` | `10` | Percent off for each generated coupon (`x`) |
 
+## Tests
+
+Postgres must be running (`make db-up`). At the start of each run, the suite rebuilds the `uniblox_test` database from the migrations, down to empty and back up, so the downgrade is tested too. Every table is emptied after each test. The dev database is never touched.
+
 ## Project layout
 
 ```
 app/
   main.py      FastAPI app and the /health endpoint
+  models.py    SQLAlchemy tables and their constraints
+  db.py        engine and session factory
   api/         HTTP routers (to come)
   services/    business logic, one transaction per call (to come)
-  domain/      pricing, errors and config (to come)
+  domain/      config.py (settings); pricing and errors to come
 tests/         pytest suite
+migrations/    Alembic environment and migration files
 docker/db/     local Postgres image and init scripts
 docs/          low-level design and diagrams
 ```
 
 ## Still to come
 
-API documentation for each endpoint, seed data, and `DECISIONS.md` will be added as the service is built.
+API documentation for each endpoint and seed data will be added as the service is built. Design decisions are recorded in [DECISIONS.md](DECISIONS.md).

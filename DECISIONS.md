@@ -1,0 +1,115 @@
+# Decisions
+
+This file records the design decisions as they are made. Sections marked *to come* are filled in as the matching code is written. The draft design with diagrams is in [docs/LLD.md](docs/LLD.md).
+
+## Invariants
+
+| Invariant | Database backstop (done) | Service enforcement |
+|---|---|---|
+| Stock never goes below zero | `ck_products_stock_not_negative` | to come: product rows locked `FOR UPDATE` in id order |
+| A cart becomes at most one order, even on retry | `uq_orders_cart_id` | to come: cart row lock, then a status check |
+| A coupon is redeemed at most once, even under a race | `uq_orders_coupon_code` | to come: guarded `UPDATE ... WHERE redeemed_at IS NULL` |
+| A milestone gets at most one coupon | `uq_coupons_milestone_order_count` | to come: advisory lock around generation |
+| Order totals are exact and never negative | `ck_orders_total_matches`, `ck_orders_discount_range` | to come: integer-cents pricing module |
+| Past orders ignore later product changes | `order_items` copies name and price; `ck_order_items_line_total_matches` | to come: checkout copies each line |
+| A failed checkout changes nothing | One transaction per checkout | to come |
+| The report is read-only and reconciles | Totals add up by constraint | to come: one read-only transaction |
+
+`tests/test_schema.py` checks every backstop in the table: it writes a row that breaks the rule and asserts that the named constraint rejects it.
+
+## Decision: Postgres, with constraints as a backstop
+
+**Context:** The brief grades correctness when checkouts are retried or run at the same time. Something has to serialise competing writes to the same stock, cart and coupon.
+
+**Options considered:**
+1. An in-memory store with Python locks.
+2. SQLite.
+3. Postgres with row locks, plus CHECK and UNIQUE constraints.
+
+**Choice:** Postgres 17, run locally in Docker.
+
+**Why:** Row locks (`SELECT ... FOR UPDATE`) and transactions are the same tools a production system would use, so the concurrency story does not change when there are several app instances. Constraints catch a bug in the service code before it becomes bad data. An in-memory store only works in one process, and the brief would then ask how it changes with several instances. SQLite locks the whole database for each write, so it would hide races rather than show how they are handled.
+
+**Consequences:** You need Docker to run the service and the tests. `make setup` handles that. Tests run against a real database, so they are slower than pure unit tests but test the real locking.
+
+## Decision: Money as integer cents
+
+**Context:** Prices, discounts and totals must be exact, and the report must reconcile with the orders to the cent.
+
+**Options considered:** `float`; `Decimal` with `NUMERIC` columns; integers in the minor unit (cents) with `BIGINT` columns.
+
+**Choice:** Integer cents everywhere: in the database, in Python and in the API.
+
+**Why:** Integer addition and multiplication are exact, so only the discount needs a rounding rule. That rule will be written once, in the pricing module. `Decimal` would also be exact, but it is easy to mix with `float` by accident, and `NUMERIC` gives nothing extra for one currency with two decimal places.
+
+**Consequences:** The API returns amounts as integer cents (for example `unit_price_cents: 2500`), and a client formats them for display. More than one currency would need a currency column. That is out of scope.
+
+## Decision: Orders copy each line at checkout
+
+**Context:** An order must explain what was bought and how its total was reached, even after the product's name or price changes.
+
+**Options considered:** Join `order_items` to `products` for the name and price; or copy the name and unit price into `order_items` and store subtotal, coupon, percent, discount and total on `orders`.
+
+**Choice:** Copy them. `order_items` has `product_name`, `unit_price_cents`, `quantity` and `line_total_cents`. `orders` has `subtotal_cents`, `coupon_code`, `discount_percent`, `discount_cents` and `total_cents`.
+
+**Why:** A past order must never change. With a join, a price change would rewrite history. Storing the full calculation also means the report can add up stored numbers instead of recalculating them.
+
+**Consequences:** Some data is duplicated, which is intended. CHECK constraints keep the copies consistent: `line_total = price x quantity` and `total = subtotal - discount`.
+
+## Decision: The cart is the idempotency key for checkout
+
+**Context:** A client can retry a checkout after a timeout. The retry must not create a second order or take stock twice.
+
+**Options considered:**
+1. An `Idempotency-Key` header with a table of stored responses.
+2. Use the cart: one cart can become at most one order.
+
+**Choice:** The cart, enforced by `UNIQUE orders.cart_id`. The checkout code (to come) locks the cart row first. If the cart is already checked out, it returns the existing order instead of creating a new one.
+
+**Why:** The brief already says a cart is checked out at most once, so the cart id is a natural key. The client does not need to make or store a separate key. A header-based key would need its own table, an expiry rule and a way to compare request bodies. That is more code for the same guarantee here.
+
+**Consequences:** A retry of a successful checkout gets the same order back. A request to check out the same cart with a different coupon gets `409 CART_ALREADY_CHECKED_OUT`. If carts could be reopened later, this decision would need to change.
+
+## Decision: Coupons are rows with a unique milestone
+
+**Context:** Each nth order makes one coupon available. Generation must not create two coupons for one milestone, and a coupon must be redeemed once at most.
+
+**Options considered:** A counter column on a settings row; a coupons table keyed by code, with a unique `milestone_order_count` (n, 2n, 3n, ...).
+
+**Choice:** A `coupons` table. `milestone_order_count` is unique. `percent_off` is copied from `x` when the coupon is made. `redeemed_at` is NULL while the coupon is available. `orders.coupon_code` is unique, which is the hard guarantee of a single redemption.
+
+**Why:** The unique columns make "one coupon per milestone" and "one order per coupon" true in the database, whatever the code does. Copying the percent means that a later change to `x` does not change coupons that already exist.
+
+**Consequences:** Coupons never expire and are not tied to a customer. There are no customer accounts in the brief. Codes are stored in upper case (`ck_coupons_code_upper_case`), so a lookup can be case-insensitive by upper-casing the input.
+
+## Ambiguities and chosen semantics
+
+*To come.* The proposals are in [docs/LLD.md](docs/LLD.md) sections 4 and 5: what happens when a price or the stock changes after an item is added, which orders count toward a milestone, and whether missed milestones can still be claimed.
+
+## Transaction, concurrency and idempotency strategy
+
+*To come with the checkout service.*
+
+## Money and rounding rules
+
+Integer cents (see above). The discount rounding rule comes with the pricing module.
+
+## Error model
+
+*To come.*
+
+## Implemented and deferred
+
+*To come.*
+
+## Multiple instances and production scale
+
+*To come.*
+
+## AI use
+
+*To come.*
+
+## The next two hours
+
+*To come.*

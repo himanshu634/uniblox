@@ -4,22 +4,30 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Status
 
-This repository is a take-home assignment: a checkout and rewards backend for an ecommerce store. The full brief is in `assignment.md`. Read it before you make design decisions. The stack is FastAPI + Postgres 17 + SQLAlchemy 2.0 (psycopg3) + Alembic, managed with `uv`; the draft design is in `docs/LLD.md`. Only the project scaffold exists so far. Add a short architecture section here when the modules have code.
+This repository is a take-home assignment: a checkout and rewards backend for an ecommerce store. The full brief is in `assignment.md`. Read it before you make design decisions. The stack is FastAPI + Postgres 17 + SQLAlchemy 2.0 (psycopg3) + Alembic, managed with `uv`; the draft design is in `docs/LLD.md`. The schema and migrations exist; routers and services do not yet. Add a short architecture section here when they have code.
 
 ## Commands
 
 All commands go through the `Makefile` (`make help` lists them). README.md documents setup for reviewers.
 
 ```bash
-make setup                                        # uv sync, create .env, build + start Postgres in Docker
+make setup                                        # uv sync, create .env, build + start Postgres, migrate
 make dev                                          # dev server on :8000 (entrypoint app.main:app)
-make test                                         # full test suite
+make test                                         # full test suite (needs Postgres up)
 make test-one T=tests/test_health.py::test_health # one test
 make lint                                         # ruff check + format check
-make db-reset                                     # drop the volume, fresh Postgres (re-runs docker/db/init)
+make migrate                                      # alembic upgrade head on the dev DB
+make migration M="what changed"                   # autogenerate from app/models.py; read the file before committing
+make db-reset                                     # drop the volume, fresh Postgres (re-runs docker/db/init), migrate
 ```
 
-Postgres runs from `docker/db/Dockerfile` (postgres:17) via `compose.yaml`. The init script creates `uniblox` (app) and `uniblox_test` (tests); URLs are in `.env.example`.
+Postgres runs from `docker/db/Dockerfile` (postgres:17) via `compose.yaml`. The init script creates `uniblox` (app) and `uniblox_test` (tests); URLs are in `.env.example` and default in `app/domain/config.py`.
+
+## Schema rules
+
+- Tables are in `app/models.py`. Every schema change goes through a new Alembic migration; never edit an applied one. Run `uv run alembic check` to confirm the models and migrations agree.
+- A naming convention names every constraint (`ck_<table>_<name>`, `uq_<table>_<column>`). Tests match on these names, and services can map an `IntegrityError` to an error code by name.
+- `tests/conftest.py` rebuilds `uniblox_test` from the migrations once per run and truncates all tables after each test, so tests can commit for real (needed for concurrency tests).
 
 ## What the grader looks for
 
