@@ -3,13 +3,20 @@ treated as an administrator operation."""
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Response, status
 
 from app.api.shop import ProductId
 from app.db import SessionDep
 from app.domain.config import Settings, get_settings
 from app.domain.errors import ErrorCode
-from app.schemas import CouponView, PatchProductRequest, ProductOut, ReportView, error_responses
+from app.schemas import (
+    CouponView,
+    GenerateCouponRequest,
+    PatchProductRequest,
+    ProductOut,
+    ReportView,
+    error_responses,
+)
 from app.services import catalog, coupons, reports
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -20,13 +27,28 @@ SettingsDep = Annotated[Settings, Depends(get_settings)]
 @router.post(
     "/coupons",
     status_code=status.HTTP_201_CREATED,
-    responses=error_responses(ErrorCode.NO_ELIGIBLE_MILESTONE),
+    responses={
+        200: {"model": CouponView, "description": "The milestone already has this coupon"},
+        **error_responses(
+            ErrorCode.VALIDATION_ERROR,
+            ErrorCode.INVALID_MILESTONE,
+            ErrorCode.MILESTONE_NOT_REACHED,
+        ),
+    },
 )
-def generate_coupon(session: SessionDep, settings: SettingsDep) -> CouponView:
-    """Make one coupon for the oldest order milestone (n, 2n, 3n ...) that has none yet.
+def generate_coupon(
+    body: GenerateCouponRequest, response: Response, session: SessionDep, settings: SettingsDep
+) -> CouponView:
+    """Make the coupon for one order milestone (n, 2n, 3n ...). 201 with the new coupon.
 
-    409 NO_ELIGIBLE_MILESTONE when every milestone reached so far already has a coupon."""
-    return coupons.generate_coupon(session, settings.coupon_every_n, settings.coupon_percent_x)
+    Safe to retry: if the milestone already has its coupon, the response is 200 with that
+    coupon, and nothing new is made."""
+    coupon, created = coupons.generate_coupon(
+        session, body.milestone_order_count, settings.coupon_every_n, settings.coupon_percent_x
+    )
+    if not created:
+        response.status_code = status.HTTP_200_OK
+    return coupon
 
 
 @router.get("/coupons")

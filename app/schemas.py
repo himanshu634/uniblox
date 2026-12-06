@@ -127,6 +127,12 @@ class PatchProductRequest(BaseModel):
         return self
 
 
+class GenerateCouponRequest(BaseModel):
+    # The milestone to reward: n, 2n, 3n ... It is also what makes a retry safe: asking
+    # again for a milestone that has its coupon returns that coupon instead of a new one.
+    milestone_order_count: Annotated[int, Field(ge=1, le=2**31 - 1, strict=True)]
+
+
 class CouponStatus(StrEnum):
     AVAILABLE = "AVAILABLE"
     REDEEMED = "REDEEMED"

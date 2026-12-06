@@ -34,10 +34,10 @@ def test_report_reconciles_with_the_orders_and_coupons_the_api_returns(
     lamp = make_product(name="Lamp", unit_price_cents=2599, stock=50)
     unsold = make_product(name="Unsold", stock=50)
     order_ids = [place_order(mug, 2)["id"], place_order(lamp, 1)["id"]]
-    code = client.post("/admin/coupons").json()["code"]
+    code = client.post("/admin/coupons", json={"milestone_order_count": 2}).json()["code"]
     order_ids.append(place_order(lamp, 3, coupon_code=code)["id"])  # 7797, 10% = 779 off
     order_ids.append(place_order(mug, 1)["id"])
-    client.post("/admin/coupons")  # Milestone 4: generated, not used.
+    client.post("/admin/coupons", json={"milestone_order_count": 4})  # Not used.
 
     report = client.get("/admin/report").json()
 
@@ -73,7 +73,7 @@ def test_report_reconciles_with_the_orders_and_coupons_the_api_returns(
 def test_report_changes_nothing(client, db: Session, make_product, coupon_config, place_order):
     coupon_config(every_n=1)
     place_order(make_product(stock=50))
-    client.post("/admin/coupons")
+    client.post("/admin/coupons", json={"milestone_order_count": 1})
 
     def state():
         db.expire_all()
