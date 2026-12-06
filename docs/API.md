@@ -26,8 +26,8 @@ Every error has the same shape, whatever caused it:
 {
   "error": {
     "code": "INSUFFICIENT_STOCK",
-    "message": "Only 2 of product 6 in stock.",
-    "details": {"product_id": 6, "requested": 3, "available": 2}
+    "message": "Not enough stock for product 6.",
+    "details": {"items": [{"product_id": 6, "requested": 3, "available": 2}]}
   }
 }
 ```
@@ -36,9 +36,23 @@ Clients branch on `code`. `message` is for people and can change. `details` hold
 
 | HTTP status | Meaning | Codes |
 |---|---|---|
-| 404 | The id in the path does not exist | `CART_NOT_FOUND`, `PRODUCT_NOT_FOUND` |
-| 409 | The request is valid, but conflicts with the current state. It may succeed later or after a change. | `INSUFFICIENT_STOCK`, `CART_ALREADY_CHECKED_OUT` |
-| 422 | The request can never be valid as sent | `VALIDATION_ERROR` |
+| 404 | The id in the path does not exist | `CART_NOT_FOUND`, `PRODUCT_NOT_FOUND`, `ORDER_NOT_FOUND` |
+| 409 | The request is valid, but conflicts with the current state. It may succeed later or after a change. | `INSUFFICIENT_STOCK`, `CART_ALREADY_CHECKED_OUT`, `PRICE_CHANGED`, `COUPON_ALREADY_REDEEMED` |
+| 422 | The request can never be valid as sent | `VALIDATION_ERROR`, `CART_EMPTY`, `COUPON_NOT_FOUND` |
+
+The `details` of each code:
+
+| Code | `details` |
+|---|---|
+| `CART_NOT_FOUND` | `cart_id` |
+| `PRODUCT_NOT_FOUND` | `product_id` |
+| `ORDER_NOT_FOUND` | `order_id` |
+| `INSUFFICIENT_STOCK` | `items`: one `{product_id, requested, available}` per line that is short. A cart change has one entry; checkout lists every short line. |
+| `CART_ALREADY_CHECKED_OUT` | `cart_id`, `order_id` (the order the cart became) |
+| `CART_EMPTY` | `cart_id` |
+| `PRICE_CHANGED` | `expected_subtotal_cents`, `actual_subtotal_cents` |
+| `COUPON_NOT_FOUND`, `COUPON_ALREADY_REDEEMED` | `coupon_code` (upper case, as matched) |
+| `VALIDATION_ERROR` | `errors`, see below |
 | 500 | An unexpected server failure. The message is fixed and `details` is empty; the cause is in the server log. | `INTERNAL_ERROR` |
 
 `VALIDATION_ERROR` lists each bad field in `details.errors`, as `{"field": "body.quantity", "message": "..."}`. The field is `path.<name>` or `body.<name>`. An unknown route returns `404 NOT_FOUND`, and a wrong method returns `405 METHOD_NOT_ALLOWED`, in the same shape.
@@ -129,9 +143,9 @@ Sets the exact quantity of a product in the cart. It adds the line if the produc
 |---|---|---|
 | 422 | `VALIDATION_ERROR` | `cart_id` is not a UUID, `product_id` is not an integer from 1 to 2^63-1, or `quantity` is not valid |
 | 404 | `CART_NOT_FOUND` | No cart has this id |
-| 409 | `CART_ALREADY_CHECKED_OUT` | The cart is already an order. `details.cart_id` |
+| 409 | `CART_ALREADY_CHECKED_OUT` | The cart is already an order. `details`: `cart_id`, `order_id` |
 | 404 | `PRODUCT_NOT_FOUND` | No product has this id. `details.product_id` |
-| 409 | `INSUFFICIENT_STOCK` | `quantity` is more than the product's stock now. `details`: `product_id`, `requested`, `available` |
+| 409 | `INSUFFICIENT_STOCK` | `quantity` is more than the product's stock now. `details.items` has one entry: `product_id`, `requested`, `available` |
 
 ### `DELETE /carts/{cart_id}/items/{product_id}`
 
@@ -143,7 +157,7 @@ Removes a product from the cart. If the product is not in the cart, nothing chan
 |---|---|---|
 | 422 | `VALIDATION_ERROR` | `cart_id` is not a UUID, or `product_id` is not an integer from 1 to 2^63-1 |
 | 404 | `CART_NOT_FOUND` | No cart has this id |
-| 409 | `CART_ALREADY_CHECKED_OUT` | The cart is already an order. `details.cart_id` |
+| 409 | `CART_ALREADY_CHECKED_OUT` | The cart is already an order. `details`: `cart_id`, `order_id` |
 
 ## Concurrency
 

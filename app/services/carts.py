@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.domain.errors import DomainError, ErrorCode
 from app.domain.pricing import line_total_cents, order_totals
-from app.models import Cart, CartItem, CartStatus, Product
+from app.models import Cart, CartItem, CartStatus, Order, Product
 from app.schemas import CartLine, CartView
 
 
@@ -45,11 +45,7 @@ def set_item(session: Session, cart_id: uuid.UUID, product_id: int, quantity: in
         # A first check, without a lock, so the client hears early. Stock is not reserved:
         # checkout checks it again under a lock.
         if quantity > product.stock:
-            raise DomainError(
-                ErrorCode.INSUFFICIENT_STOCK,
-                f"Only {product.stock} of product {product_id} in stock.",
-                {"product_id": product_id, "requested": quantity, "available": product.stock},
-            )
+            raise insufficient_stock([(product, quantity)])
         item = session.get(CartItem, (cart_id, product_id))
         if item is None:
             session.add(CartItem(cart_id=cart_id, product_id=product_id, quantity=quantity))
@@ -75,17 +71,34 @@ def _lock_open_cart(session: Session, cart_id: uuid.UUID) -> Cart:
     if cart is None:
         raise _cart_not_found(cart_id)
     if cart.status is CartStatus.CHECKED_OUT:
-        raise DomainError(
-            ErrorCode.CART_ALREADY_CHECKED_OUT,
-            "This cart is already checked out and cannot change.",
-            {"cart_id": cart_id},
-        )
+        order_id = session.scalar(select(Order.id).where(Order.cart_id == cart_id))
+        raise cart_already_checked_out(cart_id, order_id)
     return cart
 
 
 def _cart_not_found(cart_id: uuid.UUID) -> DomainError:
     return DomainError(
         ErrorCode.CART_NOT_FOUND, f"Cart {cart_id} does not exist.", {"cart_id": cart_id}
+    )
+
+
+def cart_already_checked_out(cart_id: uuid.UUID, order_id: uuid.UUID | None) -> DomainError:
+    return DomainError(
+        ErrorCode.CART_ALREADY_CHECKED_OUT,
+        f"Cart {cart_id} is already checked out as order {order_id}.",
+        {"cart_id": cart_id, "order_id": order_id},
+    )
+
+
+def insufficient_stock(short: list[tuple[Product, int]]) -> DomainError:
+    """One error for every line whose requested quantity is more than the stock."""
+    items = [
+        {"product_id": product.id, "requested": quantity, "available": product.stock}
+        for product, quantity in short
+    ]
+    names = ", ".join(f"product {item['product_id']}" for item in items)
+    return DomainError(
+        ErrorCode.INSUFFICIENT_STOCK, f"Not enough stock for {names}.", {"items": items}
     )
 
 

@@ -140,10 +140,9 @@ def test_quantity_above_stock_is_409_with_both_numbers(client, make_product):
 
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "INSUFFICIENT_STOCK"
+    # The same shape as checkout's, which can list several lines.
     assert response.json()["error"]["details"] == {
-        "product_id": product.id,
-        "requested": 3,
-        "available": 2,
+        "items": [{"product_id": product.id, "requested": 3, "available": 2}]
     }
     assert client.get(f"/carts/{cart_id}").json()["items"] == []
 
