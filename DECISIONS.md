@@ -9,11 +9,12 @@ This file records the design decisions as they are made. Sections marked *to com
 | Stock never goes below zero | `ck_products_stock_not_negative` | `app/services/checkout.py` (done): product rows locked `FOR UPDATE` in id order, stock checked under the lock |
 | A cart becomes at most one order, even on retry | `uq_orders_cart_id` | `app/services/checkout.py` (done): cart row lock, then a status check; a retry gets the existing order |
 | A coupon is redeemed at most once, even under a race | `uq_orders_coupon_code` | `app/services/checkout.py` (done): guarded `UPDATE ... WHERE redeemed_at IS NULL` |
-| A milestone gets at most one coupon | `uq_coupons_milestone_order_count` | to come: advisory lock around generation |
+| A milestone gets at most one coupon | `uq_coupons_milestone_order_count` | `app/services/coupons.py` (done): advisory lock around generation, oldest open milestone first |
 | Order totals are exact and never negative | `ck_orders_total_matches`, `ck_orders_discount_range` | `app/domain/pricing.py` (done): integer cents, discount rounded down once |
 | Past orders ignore later product changes | `order_items` copies name and price; `ck_order_items_line_total_matches` | `app/services/checkout.py` (done): checkout copies each line |
 | A failed checkout changes nothing | One transaction per checkout | `app/services/checkout.py` (done): every write is in one `session.begin()`; any error rolls all of them back |
-| The report is read-only and reconciles | Totals add up by constraint | to come: one read-only transaction |
+| The report is read-only and reconciles | Totals add up by constraint | `app/services/reports.py` (done): one `REPEATABLE READ, READ ONLY` transaction |
+| Restocks and price changes never lose an update | `ck_products_stock_not_negative` | `app/services/catalog.py` (done): one guarded `UPDATE ... SET stock = stock + change` |
 | Invalid products or quantities never enter a cart | `ck_cart_items_quantity_positive`, foreign key to `products` | `app/services/carts.py` (done): quantity is a strict int above 0, the product must exist, and quantity is checked against stock |
 | A checked-out cart never changes | none | `app/services/carts.py` (done): the cart row is locked, then its status is checked |
 | Each failure has its own code | not applicable | `app/domain/errors.py` (done), one JSON shape from `app/main.py` |
@@ -127,6 +128,38 @@ This file records the design decisions as they are made. Sections marked *to com
 
 **Consequences:** The cart-change error had a flat shape before checkout was built. It changed before anyone used it. For the same reason, `CART_ALREADY_CHECKED_OUT` carries `order_id` as well as `cart_id` on every route, so a client that finds a cart already used can fetch its order.
 
+## Decision: An advisory lock serialises coupon generation
+
+**Context:** Two administrators, or a retried request, can generate coupons at the same moment. Each generator counts orders, finds the oldest milestone without a coupon, and inserts one. If both read before either inserts, both pick the same milestone.
+
+**Options considered:**
+1. Rely on `uq_coupons_milestone_order_count` alone, and turn the unique violation into `409 NO_ELIGIBLE_MILESTONE`.
+2. Serializable isolation, with a retry when Postgres reports a conflict.
+3. Lock a row that every generator must update, such as a settings or counter row.
+4. A transaction-level advisory lock (`pg_advisory_xact_lock`) taken first, then the reads, at read committed.
+
+**Choice:** Option 4, with the unique constraint kept as a backstop.
+
+**Why:** Option 1 keeps the data correct but gives a wrong answer. When milestones 5 and 10 are both open, the losing generator would hear "no eligible milestone" although 10 is open. Option 2 needs a retry loop in the service. Option 3 needs a table that exists only to be locked. The advisory lock is one line, it is released at commit or rollback, and it blocks nothing else: checkouts never take it. Because the transaction is at read committed, the second generator's queries start after the first one commits, so it sees the new coupon and picks the next milestone. At repeatable read this would break: the snapshot would be taken before the wait.
+
+**Consequences:** Generation runs one at a time, which is fine for an admin action. `test_concurrent_generation_gives_each_milestone_one_coupon` opens two milestones and runs two generators at once; both get a coupon, for different milestones. With the lock removed, a run with both generators held at the insert gave one 201 for milestone 2 and one 500 from the unique constraint, and milestone 4 got no coupon. The unique violation is left as a 500 because, with the lock in place, it cannot happen; it would only mean a bug.
+
+## Decision: The report reads one REPEATABLE READ, READ ONLY snapshot
+
+**Context:** The report runs several queries: order totals, sales per product, coupon counts. It must reconcile with the orders and coupons, and calling it must never change anything. Orders can commit while it runs.
+
+**Options considered:**
+1. The default read committed level. Each query sees the data as of its own start.
+2. One query that computes everything.
+3. A `REPEATABLE READ, READ ONLY` transaction.
+4. Stored running totals, updated by each checkout.
+
+**Choice:** Option 3.
+
+**Why:** With option 1, an order that commits between two queries is counted by one and not the other, so gross revenue and the per-product revenue disagree. Option 2 would avoid that, but one query that joins orders, lines, products and coupons is hard to read and to check. Option 4 adds a write to every checkout and a second copy of the numbers that could drift. At repeatable read, every query in the transaction sees the snapshot taken by the first one, so the numbers always agree. `READ ONLY` makes Postgres refuse any write, so the report cannot change state even through a bug. It does not take locks, so it does not slow checkouts.
+
+**Consequences:** The report is exact as of the moment its first query ran. An order that commits during the report shows up in the next one. `test_report_reads_one_snapshot_while_an_order_commits` commits a checkout between the report's first and second query. The report still adds up and does not count the new order; at read committed the same test fails. `test_report_transaction_refuses_writes` slips a write into the report and gets a 500 with nothing changed. The report reads every order each time, which is fine at this size; at scale it would read from a replica or from totals kept per day.
+
 ## Ambiguities and chosen semantics
 
 The brief leaves these open. Each rule below is the one the service implements. The flows are drawn in [docs/LLD.md](docs/LLD.md).
@@ -147,7 +180,8 @@ The brief leaves these open. Each rule below is the one the service implements. 
 
 - **Which orders count toward a milestone.** Every placed order counts, including orders that used a coupon. Failed checkouts do not count. There are no cancellations, so the count only goes up.
 - **Missed milestones.** One admin request makes one coupon, for the oldest milestone (n, 2n, 3n, ...) that the order count has reached and that has no coupon yet. If the admin is late, the earlier milestones can still be claimed, one call each. If no milestone is open, the response is `409 NO_ELIGIBLE_MILESTONE` with the order count and the next milestone.
-- **Changing x.** Each coupon keeps the percent it was made with. Changing `n` later does not move milestones that already have coupons.
+- **Changing x.** Each coupon keeps the percent it was made with. A new `x` applies only to coupons made after the change.
+- **Changing n.** Milestones are worked out with the current `n`. Coupons that already exist keep their milestone. So if `n` moves from 5 to 3 after the coupons for 5 and 10 were made, the milestones 3, 6 and 9 become claimable too. Changing `n` is a configuration change and a restart, not an API call, and the brief does not say what should happen to earlier milestones. Counting from the current `n` is the simplest rule to explain, and it never takes back a coupon.
 - **Who can use a coupon.** Anyone with the code, once. Coupons never expire. There are no customer accounts in the brief.
 - **Coupon codes** are random, stored in upper case, and matched case-insensitively.
 - **Unknown versus used coupon.** An unknown code is `422 COUPON_NOT_FOUND`. A code that was already redeemed is `409 COUPON_ALREADY_REDEEMED`. A failed checkout leaves its coupon available, because the redemption is part of the same transaction and is rolled back.
@@ -156,6 +190,10 @@ The brief leaves these open. Each rule below is the one the service implements. 
 
 - No authentication. Every endpoint under `/admin` is treated as an administrator operation.
 - The report counts only placed orders and reads everything in one read-only transaction, so its numbers agree with each other.
+- **The report lists every product,** including products that have not sold, so the admin sees what is not selling. It shows each product's current name; each order keeps the name it was sold under.
+- **Gross revenue** is the sum of the orders' subtotals, before discounts. **Net revenue** is the sum of their totals. Both come from the stored order numbers, not from current prices.
+- **A stock change is an amount** (`stock_change: 5` or `-2`), not a new value. Two administrators who each restock 5 at the same moment get +10, not +5. A change that would take the stock below 0 is refused (`409 STOCK_WOULD_GO_NEGATIVE`), and nothing changes, not even a price sent in the same request.
+- **A price change** affects open carts at once (they always show current prices) and never affects placed orders.
 
 ## Transaction, concurrency and idempotency strategy
 

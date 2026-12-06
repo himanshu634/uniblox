@@ -13,10 +13,10 @@ All bodies are JSON. All money is integer cents (`1999` means $19.99). There is 
 | [`DELETE /carts/{cart_id}/items/{product_id}`](#delete-cartscart_iditemsproduct_id) | Shopper | done |
 | [`POST /carts/{cart_id}/checkout`](#post-cartscart_idcheckout) | Shopper | done |
 | [`GET /orders/{order_id}`](#get-ordersorder_id) | Shopper | done |
-| `POST /admin/coupons` | **Admin** | to come |
-| `GET /admin/coupons` | **Admin** | to come |
-| `GET /admin/report` | **Admin** | to come |
-| `PATCH /admin/products/{product_id}` | **Admin** | to come |
+| [`POST /admin/coupons`](#post-admincoupons) | **Admin** | done |
+| [`GET /admin/coupons`](#get-admincoupons) | **Admin** | done |
+| [`GET /admin/report`](#get-adminreport) | **Admin** | done |
+| [`PATCH /admin/products/{product_id}`](#patch-adminproductsproduct_id) | **Admin** | done |
 
 ## Errors
 
@@ -37,7 +37,7 @@ Clients branch on `code`. `message` is for people and can change. `details` hold
 | HTTP status | Meaning | Codes |
 |---|---|---|
 | 404 | The id in the path does not exist | `CART_NOT_FOUND`, `PRODUCT_NOT_FOUND`, `ORDER_NOT_FOUND` |
-| 409 | The request is valid, but conflicts with the current state. It may succeed later or after a change. | `INSUFFICIENT_STOCK`, `CART_ALREADY_CHECKED_OUT`, `PRICE_CHANGED`, `COUPON_ALREADY_REDEEMED` |
+| 409 | The request is valid, but conflicts with the current state. It may succeed later or after a change. | `INSUFFICIENT_STOCK`, `CART_ALREADY_CHECKED_OUT`, `PRICE_CHANGED`, `COUPON_ALREADY_REDEEMED`, `NO_ELIGIBLE_MILESTONE`, `STOCK_WOULD_GO_NEGATIVE` |
 | 422 | The request can never be valid as sent | `VALIDATION_ERROR`, `CART_EMPTY`, `COUPON_NOT_FOUND` |
 
 The `details` of each code:
@@ -52,6 +52,8 @@ The `details` of each code:
 | `CART_EMPTY` | `cart_id` |
 | `PRICE_CHANGED` | `expected_subtotal_cents`, `actual_subtotal_cents` |
 | `COUPON_NOT_FOUND`, `COUPON_ALREADY_REDEEMED` | `coupon_code` (upper case, as matched) |
+| `NO_ELIGIBLE_MILESTONE` | `orders_placed`, `next_milestone` (the order count at which the next coupon can be made) |
+| `STOCK_WOULD_GO_NEGATIVE` | `product_id`, `stock` (now), `stock_change` (as sent) |
 | `VALIDATION_ERROR` | `errors`, see below |
 | 500 | An unexpected server failure. The message is fixed and `details` is empty; the cause is in the server log. | `INTERNAL_ERROR` |
 
@@ -230,6 +232,103 @@ The order, exactly as checkout returned it.
 | 422 | `VALIDATION_ERROR` | `order_id` is not a UUID |
 | 404 | `ORDER_NOT_FOUND` | No order has this id. `details.order_id` |
 
+## Admin
+
+There is no authentication. Every endpoint under `/admin` is an administrator operation, and a real deployment would put it behind admin authentication.
+
+The coupon rule has two settings, read from the environment (see `.env.example`):
+
+| Setting | Variable | Default | Meaning |
+|---|---|---|---|
+| `n` | `COUPON_EVERY_N` | 5 | Every nth placed order earns one coupon: at 5, 10, 15 ... orders |
+| `x` | `COUPON_PERCENT_X` | 10 | The percent off of each new coupon (1 to 100). A coupon keeps the percent it was made with. |
+
+### `POST /admin/coupons`
+
+Makes one coupon for the oldest milestone (n, 2n, 3n ...) that the order count has reached and that has no coupon yet. If the administrator missed a milestone, it can still be claimed: each call makes one coupon, oldest first. Every placed order counts, including orders that used a coupon. No request body.
+
+**201** with the coupon:
+
+```json
+{
+  "code": "K7QM2XWRAP",
+  "milestone_order_count": 5,
+  "percent_off": 10,
+  "status": "AVAILABLE",
+  "created_at": "2026-12-07T10:20:00.000000Z",
+  "redeemed_at": null,
+  "order_id": null
+}
+```
+
+The code is 10 random characters, upper case, without the look-alikes 0, O, 1, I and L. Anyone with the code can use it once, at checkout. It never expires.
+
+| Status | Code | When |
+|---|---|---|
+| 409 | `NO_ELIGIBLE_MILESTONE` | Every milestone reached so far already has a coupon. `details`: `orders_placed`, `next_milestone` |
+
+Two calls at the same time make coupons for two different milestones, or one coupon and one 409. They never make two coupons for one milestone.
+
+### `GET /admin/coupons`
+
+Every coupon, oldest milestone first, in the shape above. `status` is `AVAILABLE` or `REDEEMED`. A redeemed coupon has `redeemed_at` and the `order_id` of the order that used it.
+
+**200** with a list of coupons. No error cases.
+
+### `GET /admin/report`
+
+A summary of every placed order and every coupon. It never changes anything, so it is safe to call again. All its numbers come from one snapshot of the database, so they agree with each other even while orders are being placed.
+
+**200**. In this example, six orders of one T-shirt each were placed; the coupon for the 5th order was used on the 6th (10% of 1999 is 199).
+
+```json
+{
+  "orders_placed": 6,
+  "gross_revenue_cents": 11994,
+  "discounts_cents": 199,
+  "net_revenue_cents": 11795,
+  "products": [
+    {"product_id": 1, "name": "Classic T-shirt", "quantity_sold": 6, "revenue_cents": 11994},
+    {"product_id": 2, "name": "Denim jeans", "quantity_sold": 0, "revenue_cents": 0}
+  ],
+  "coupons": {"generated": 1, "available": 0, "redeemed": 1}
+}
+```
+
+| Field | Meaning | Reconciles with |
+|---|---|---|
+| `orders_placed` | The number of orders | The orders that `GET /orders/{id}` returns |
+| `gross_revenue_cents` | Revenue before discounts | The sum of the orders' `subtotal_cents`, and the sum of `products[].revenue_cents` |
+| `discounts_cents` | Discounts given by coupons | The sum of the orders' `discount_cents` |
+| `net_revenue_cents` | Revenue after discounts | The sum of the orders' `total_cents`, and `gross - discounts` |
+| `products` | Every product by id, including products that have not sold. `name` is the name now; each order keeps the name it was sold under. | The orders' lines, by `product_id` |
+| `coupons` | Coupons made, still available, and used | `GET /admin/coupons`. `redeemed` is also the number of orders with a `coupon_code`. |
+
+No error cases.
+
+### `PATCH /admin/products/{product_id}`
+
+Changes a product's price, its stock, or both.
+
+**Request.** Send at least one field:
+
+```json
+{"unit_price_cents": 2199, "stock_change": 10}
+```
+
+| Field | Meaning |
+|---|---|
+| `unit_price_cents` | The new price, a JSON integer of 1 or more. Open carts show it at once; placed orders keep the price they were charged. |
+| `stock_change` | An amount to add to the stock (a restock), or a negative amount to take from it. A JSON integer, not 0. It is an amount, not a new value, so two changes at once both count. |
+
+**200** with the product, as in `GET /products`.
+
+| Status | Code | When |
+|---|---|---|
+| 422 | `VALIDATION_ERROR` | `product_id` is not valid, no field is sent, `stock_change` is 0, or a field is not a JSON integer in range |
+| 404 | `PRODUCT_NOT_FOUND` | No product has this id |
+| 409 | `STOCK_WOULD_GO_NEGATIVE` | `stock_change` would take the stock below 0. Nothing changes, not even the price. `details`: `product_id`, `stock`, `stock_change` |
+
 ## Concurrency
 
 Every change to a cart locks the cart's row first, and so does checkout. Changes to one cart therefore run one at a time, and an item edit cannot slip in while the cart is turning into an order. `tests/test_carts.py::test_concurrent_puts_of_one_new_item_all_succeed` sends ten PUTs of the same new product to one cart at once. All ten succeed and the cart has one line.
@@ -241,6 +340,14 @@ Checkout then locks the cart's products in id order, then the coupon. The race t
 | `test_concurrent_checkouts_never_oversell` | 5 carts want the last unit of a product | One 201, four 409 `INSUFFICIENT_STOCK`, stock 0 |
 | `test_concurrent_retries_of_one_cart_make_one_order` | 5 checkouts of one cart | One 201, four 200 with the same order, stock taken once |
 | `test_concurrent_checkouts_redeem_a_coupon_once` | 2 carts with one coupon | One 201, one 409 `COUPON_ALREADY_REDEEMED`. The other cart is still open and keeps its stock. |
+
+The admin endpoints have their own:
+
+| Test | Requests | Result |
+|---|---|---|
+| `tests/test_coupons.py::test_concurrent_generation_gives_each_milestone_one_coupon` | 2 generations with 2 milestones open | Both 201, for milestones 2 and 4 |
+| `tests/test_report.py::test_report_reads_one_snapshot_while_an_order_commits` | An order commits in the middle of a report | The report does not count it, and its numbers still add up |
+| `tests/test_admin_products.py::test_concurrent_restocks_all_count` | 5 restocks of +1 | Stock rises by exactly 5 |
 
 ## Try it
 
@@ -256,4 +363,10 @@ curl -s -i -X POST localhost:8000/carts/$CART/checkout   # 200, the same order: 
 
 CART2=$(curl -s -X POST localhost:8000/carts | python3 -c "import sys, json; print(json.load(sys.stdin)['id'])")
 curl -s -X PUT localhost:8000/carts/$CART2/items/6 -H 'content-type: application/json' -d '{"quantity": 1}'   # 409: the hoodie is sold out
+
+# Admin
+curl -s -X PATCH localhost:8000/admin/products/6 -H 'content-type: application/json' -d '{"stock_change": 5}'   # restock
+curl -s -X POST localhost:8000/admin/coupons   # 409 until 5 orders are placed (n = 5)
+curl -s localhost:8000/admin/coupons
+curl -s localhost:8000/admin/report
 ```

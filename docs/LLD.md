@@ -208,7 +208,7 @@ sequenceDiagram
 
 - Every placed order counts toward the milestone, including orders that used a coupon. With no cancellations, the count only rises.
 - Each admin call makes one coupon for the oldest milestone not yet rewarded. Missed milestones stay claimable.
-- An advisory lock lets one generator run at a time; the unique milestone column backs it up.
+- An advisory lock lets one generator run at a time, at read committed, so the second generator sees the first one's coupon and picks the next milestone. The unique milestone column is a backstop: if the lock were missing, a duplicate would fail with a 500 instead of creating a second coupon.
 - Coupons never expire. Anyone with the code can use it once. The percent is copied from `x` when the coupon is made.
 
 ```mermaid
@@ -223,7 +223,7 @@ graph TD
   pick -- "found k" --> insert["INSERT coupon<br/>code = random, milestone = k x n,<br/>percent_off = x"]
   insert --> commit["COMMIT"]
   commit --> created(["201 coupon"])
-  insert -. "unique violation on milestone" .-> none
+  insert -. "unique violation on milestone:<br/>only if the lock were missing, 500" .-> backstop["500, nothing written"]
 ```
 
 ## 6. Cart and coupon states
