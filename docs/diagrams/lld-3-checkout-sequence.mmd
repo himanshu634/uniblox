@@ -1,0 +1,48 @@
+sequenceDiagram
+  autonumber
+  participant C as Client
+  participant R as POST /carts/{id}/checkout
+  participant S as checkout.py
+  participant P as pricing.py
+  participant DB as Postgres (one transaction)
+
+  C->>R: coupon_code?, expected_subtotal_cents?
+  R->>S: checkout(cart_id, coupon_code, expected)
+  S->>DB: BEGIN
+  S->>DB: SELECT cart FOR UPDATE
+  Note over S,DB: Other checkouts and item edits on this cart wait here
+  alt cart is CHECKED_OUT
+    S->>DB: load the order for this cart
+    alt same coupon (or none) as that order
+      S-->>C: 200 existing order (retry replay)
+    else different coupon
+      S-->>C: 409 CART_ALREADY_CHECKED_OUT + order_id
+    end
+  end
+  S->>DB: SELECT cart_items
+  opt cart has no items
+    S-->>C: 422 CART_EMPTY
+  end
+  S->>DB: SELECT products WHERE id IN cart ORDER BY id FOR UPDATE
+  Note over S,DB: Same lock order for every cart, so two checkouts cannot deadlock
+  S->>P: price lines at current prices, subtotal
+  opt any line quantity > stock
+    S-->>C: 409 INSUFFICIENT_STOCK + requested and available per product
+  end
+  opt expected_subtotal_cents sent and differs
+    S-->>C: 409 PRICE_CHANGED + expected and actual
+  end
+  opt coupon_code sent
+    S->>DB: UPDATE coupons SET redeemed_at = now() WHERE code = ? AND redeemed_at IS NULL RETURNING percent_off
+    Note over S,DB: A racing checkout waits on this row, then matches 0 rows
+    alt 0 rows updated
+      S-->>C: 422 COUPON_NOT_FOUND or 409 COUPON_ALREADY_REDEEMED
+    end
+    S->>P: discount = subtotal * percent // 100
+  end
+  S->>DB: INSERT order + order_items (name and price copied)
+  S->>DB: UPDATE products SET stock = stock - quantity
+  S->>DB: UPDATE cart SET status = CHECKED_OUT
+  S->>DB: COMMIT
+  S-->>C: 201 order
+  Note over C,DB: Any error before COMMIT rolls back: stock, coupon and cart stay unchanged

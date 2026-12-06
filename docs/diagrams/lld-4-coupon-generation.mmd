@@ -1,0 +1,12 @@
+%%{init: {"flowchart": {"wrappingWidth": 400}}}%%
+graph TD
+  start(["POST /admin/coupons"]) --> lock["BEGIN, take advisory lock<br/>one generator at a time"]
+  lock --> count["orders = count of placed orders"]
+  count --> eligible["eligible milestones = orders // n"]
+  eligible --> rewarded["rewarded = milestone_order_count<br/>values already in coupons"]
+  rewarded --> pick{"lowest k up to eligible<br/>with k x n not rewarded?"}
+  pick -- "none" --> none["409 NO_ELIGIBLE_MILESTONE<br/>returns orders so far<br/>and the next milestone"]
+  pick -- "found k" --> insert["INSERT coupon<br/>code = random, milestone = k x n,<br/>percent_off = x"]
+  insert --> commit["COMMIT"]
+  commit --> created(["201 coupon"])
+  insert -. "unique violation on milestone" .-> none

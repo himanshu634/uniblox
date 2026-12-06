@@ -1,0 +1,47 @@
+graph LR
+  shopper(["Shopper client"])
+  admin(["Admin client"])
+
+  subgraph api["HTTP layer - app/api"]
+    shop["shop.py<br/>/products /carts /orders"]
+    adm["admin.py<br/>/admin/*"]
+  end
+
+  subgraph svc["Service layer - app/services - one DB transaction per call"]
+    catalog["catalog.py<br/>list products, change price or stock"]
+    carts["carts.py<br/>create, view, set item, remove item"]
+    checkout["checkout.py<br/>checkout cart with optional coupon"]
+    orders["orders.py<br/>get order"]
+    coupons["coupons.py<br/>generate next coupon, list"]
+    reports["reports.py<br/>summary report"]
+  end
+
+  subgraph core["Shared - app/domain"]
+    pricing["pricing.py<br/>pure integer-cents math"]
+    errors["errors.py<br/>DomainError with stable codes,<br/>main.py maps it to JSON"]
+    config["config.py<br/>n, x, DATABASE_URL"]
+  end
+
+  pg[("Postgres<br/>products, carts, cart_items,<br/>orders, order_items, coupons")]
+
+  shopper --> shop
+  admin --> adm
+  shop --> catalog
+  shop --> carts
+  shop --> checkout
+  shop --> orders
+  adm --> catalog
+  adm --> coupons
+  adm --> reports
+  carts --> pricing
+  checkout --> pricing
+  coupons --> config
+  carts -. raise .-> errors
+  checkout -. raise .-> errors
+  coupons -. raise .-> errors
+  catalog -- "read, atomic price or stock change" --> pg
+  carts -- "lock cart, upsert cart_items" --> pg
+  checkout -- "lock cart, products by id, coupon" --> pg
+  orders -- "read order + items" --> pg
+  coupons -- "advisory lock, count orders, insert" --> pg
+  reports -- "read-only snapshot" --> pg

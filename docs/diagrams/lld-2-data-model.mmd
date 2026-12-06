@@ -1,0 +1,51 @@
+%%{init: {"themeCSS": ".edgeLabel .label rect { fill: #ffffff; opacity: 1; } .edgeLabel .label text { fill: #333333; }"}}%%
+erDiagram
+  PRODUCTS ||--o{ CART_ITEMS : "added as"
+  CARTS ||--o{ CART_ITEMS : "holds"
+  CARTS ||--o| ORDERS : "checked out once"
+  ORDERS ||--|{ ORDER_ITEMS : "snapshots"
+  PRODUCTS ||--o{ ORDER_ITEMS : "sold as"
+  COUPONS |o--o| ORDERS : "redeemed once"
+
+  PRODUCTS {
+    bigint id PK
+    text name
+    bigint unit_price_cents "CHECK > 0"
+    int stock "CHECK >= 0"
+    timestamptz updated_at
+  }
+  CARTS {
+    uuid id PK "random, unguessable"
+    text status "OPEN or CHECKED_OUT"
+    timestamptz created_at
+  }
+  CART_ITEMS {
+    uuid cart_id PK, FK
+    bigint product_id PK, FK
+    int quantity "CHECK > 0"
+  }
+  ORDERS {
+    uuid id PK
+    uuid cart_id FK, UK "one order per cart = retry guard"
+    bigint subtotal_cents "CHECK >= 0"
+    text coupon_code FK, UK "NULL, or each coupon used once"
+    int discount_percent "NULL when no coupon"
+    bigint discount_cents "CHECK 0 to subtotal"
+    bigint total_cents "CHECK = subtotal - discount"
+    timestamptz placed_at
+  }
+  ORDER_ITEMS {
+    uuid order_id PK, FK
+    bigint product_id PK, FK
+    text product_name "copied at checkout"
+    bigint unit_price_cents "copied at checkout"
+    int quantity "CHECK > 0"
+    bigint line_total_cents "CHECK = price x quantity"
+  }
+  COUPONS {
+    text code PK "random, stored upper-case"
+    int milestone_order_count UK "n, 2n, 3n ..."
+    int percent_off "CHECK 1 to 100, copied from x"
+    timestamptz created_at
+    timestamptz redeemed_at "NULL = available"
+  }
