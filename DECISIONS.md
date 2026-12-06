@@ -82,6 +82,18 @@ This file records the design decisions as they are made. Sections marked *to com
 
 **Consequences:** Coupons never expire and are not tied to a customer. There are no customer accounts in the brief. Codes are stored in upper case (`ck_coupons_code_upper_case`), so a lookup can be case-insensitive by upper-casing the input.
 
+## Decision: Seed data is a command, not a migration
+
+**Context:** The brief asks for at least five products, one with limited stock, and for setup that a reviewer can repeat.
+
+**Options considered:** A data migration; seeding when the app starts; a separate `make seed` command.
+
+**Choice:** `make seed` runs `app/seed.py`. It inserts the products only when the `products` table is empty. `make setup` and `make db-reset` call it.
+
+**Why:** Migrations are for the schema. Sample data in a migration would also land in the test database and in any production database. Seeding on startup would write to the database every time the app starts, and tests would start with products they did not create. A separate command that does nothing on a second run is easy to explain and safe to repeat.
+
+**Consequences:** A reviewer runs one more step, which `make setup` already includes. Two seed commands started at the same moment could both see an empty table. That is acceptable for a manual dev command.
+
 ## Ambiguities and chosen semantics
 
 *To come.* The proposals are in [docs/LLD.md](docs/LLD.md) sections 4 and 5: what happens when a price or the stock changes after an item is added, which orders count toward a milestone, and whether missed milestones can still be claimed.

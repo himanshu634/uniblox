@@ -4,21 +4,22 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Status
 
-This repository is a take-home assignment: a checkout and rewards backend for an ecommerce store. The full brief is in `assignment.md`. Read it before you make design decisions. The stack is FastAPI + Postgres 17 + SQLAlchemy 2.0 (psycopg3) + Alembic, managed with `uv`; the draft design is in `docs/LLD.md`. The schema and migrations exist; routers and services do not yet. Add a short architecture section here when they have code.
+This repository is a take-home assignment: a checkout and rewards backend for an ecommerce store. The full brief is in `assignment.md`. Read it before you make design decisions. The stack is FastAPI + Postgres 17 + SQLAlchemy 2.0 (psycopg3) + Alembic, managed with `uv`; the draft design is in `docs/LLD.md`. The schema, migrations and seed data exist; routers and services do not yet. Add a short architecture section here when they have code.
 
 ## Commands
 
 All commands go through the `Makefile` (`make help` lists them). README.md documents setup for reviewers.
 
 ```bash
-make setup                                        # uv sync, create .env, build + start Postgres, migrate
+make setup                                        # uv sync, create .env, build + start Postgres, migrate, seed
 make dev                                          # dev server on :8000 (entrypoint app.main:app)
 make test                                         # full test suite (needs Postgres up)
 make test-one T=tests/test_health.py::test_health # one test
 make lint                                         # ruff check + format check
 make migrate                                      # alembic upgrade head on the dev DB
+make seed                                         # sample products (app/seed.py), only if products is empty
 make migration M="what changed"                   # autogenerate from app/models.py; read the file before committing
-make db-reset                                     # drop the volume, fresh Postgres (re-runs docker/db/init), migrate
+make db-reset                                     # drop the volume, fresh Postgres (re-runs docker/db/init), migrate, seed
 ```
 
 Postgres runs from `docker/db/Dockerfile` (postgres:17) via `compose.yaml`. The init script creates `uniblox` (app) and `uniblox_test` (tests); URLs are in `.env.example` and default in `app/domain/config.py`.

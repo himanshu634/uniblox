@@ -2,7 +2,7 @@
 
 A backend for an ecommerce store. Customers create carts and check out, and every nth order makes a discount coupon available. The brief is in [assignment.md](assignment.md), and the draft design is in [docs/LLD.md](docs/LLD.md).
 
-**Status:** the database schema and migrations are done. The API has a single `GET /health` endpoint so far.
+**Status:** the database schema, migrations and seed data are done. The API has a single `GET /health` endpoint so far.
 
 ## Stack
 
@@ -23,7 +23,7 @@ No private services or credentials are needed.
 ## Quick start
 
 ```bash
-make setup   # install dependencies, create .env, start Postgres in Docker, apply migrations
+make setup   # install dependencies, create .env, start Postgres in Docker, apply migrations, seed products
 make dev     # start the API on http://localhost:8000
 ```
 
@@ -38,15 +38,16 @@ Run `make` (or `make help`) to list them.
 
 | Command | What it does |
 |---|---|
-| `make setup` | First-time setup: `install`, `env`, `db-up` and `migrate` |
+| `make setup` | First-time setup: `install`, `env`, `db-up`, `migrate` and `seed` |
 | `make install` | Install dependencies into `.venv` (`uv sync`) |
 | `make env` | Copy `.env.example` to `.env`. An existing `.env` is kept. |
 | `make db-up` | Build the database image, start Postgres and wait until it is ready |
 | `make db-down` | Stop Postgres. The data is kept. |
-| `make db-reset` | Delete the database volume, start an empty Postgres and apply the migrations |
+| `make db-reset` | Delete the database volume, start an empty Postgres, apply the migrations and seed it |
 | `make db-logs` | Follow the Postgres logs |
 | `make db-shell` | Open `psql` in the database container |
 | `make migrate` | Apply all migrations to the dev database |
+| `make seed` | Add the sample products if the products table is empty |
 | `make migration M="<what changed>"` | Generate a migration from changes in `app/models.py` |
 | `make downgrade` | Undo the last migration on the dev database |
 | `make dev` | Run the API with auto-reload |
@@ -80,6 +81,21 @@ The tables are defined in [app/models.py](app/models.py) and created by the Alem
 
 Money is stored as integer cents. Constraints in the database refuse data that breaks a rule, even if the code has a bug: stock below zero, a second order for one cart, a second use of one coupon, two coupons for one milestone, and totals that do not add up. To change the schema, edit `app/models.py`, run `make migration M="..."`, read the generated file, then run `make migrate`.
 
+### Seed data
+
+`make seed` runs [app/seed.py](app/seed.py). It adds these products only when the `products` table is empty, so running it again never resets prices or stock. To start over, run `make db-reset`.
+
+| Product | Price | Stock |
+|---|---|---|
+| Classic T-shirt | $19.99 | 100 |
+| Denim jeans | $49.99 | 50 |
+| Running shoes | $89.99 | 25 |
+| Canvas tote bag | $14.99 | 200 |
+| Wool beanie | $24.99 | 40 |
+| Limited edition hoodie | $79.99 | **2** (limited, for trying out stock conflicts) |
+
+Product ids come from the database, in the order above, starting at 1.
+
 If port 5432 is already in use, stop the other Postgres, or change the host port in `compose.yaml` and in `.env`.
 
 ## Configuration
@@ -104,6 +120,7 @@ app/
   main.py      FastAPI app and the /health endpoint
   models.py    SQLAlchemy tables and their constraints
   db.py        engine and session factory
+  seed.py      sample products (make seed)
   api/         HTTP routers (to come)
   services/    business logic, one transaction per call (to come)
   domain/      config.py (settings); pricing and errors to come
@@ -115,4 +132,4 @@ docs/          low-level design and diagrams
 
 ## Still to come
 
-API documentation for each endpoint and seed data will be added as the service is built. Design decisions are recorded in [DECISIONS.md](DECISIONS.md).
+API documentation for each endpoint will be added as the service is built. Design decisions are recorded in [DECISIONS.md](DECISIONS.md).
