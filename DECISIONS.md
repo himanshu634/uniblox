@@ -14,6 +14,9 @@ This file records the design decisions as they are made. Sections marked *to com
 | Past orders ignore later product changes | `order_items` copies name and price; `ck_order_items_line_total_matches` | to come: checkout copies each line |
 | A failed checkout changes nothing | One transaction per checkout | to come |
 | The report is read-only and reconciles | Totals add up by constraint | to come: one read-only transaction |
+| Invalid products or quantities never enter a cart | `ck_cart_items_quantity_positive`, foreign key to `products` | `app/services/carts.py` (done): quantity is a strict int above 0, the product must exist, and quantity is checked against stock |
+| A checked-out cart never changes | none | `app/services/carts.py` (done): the cart row is locked, then its status is checked |
+| Each failure has its own code | not applicable | `app/domain/errors.py` (done), one JSON shape from `app/main.py` |
 
 `tests/test_schema.py` checks every backstop in the table: it writes a row that breaks the rule and asserts that the named constraint rejects it.
 
@@ -147,7 +150,17 @@ Example: a $19.99 order with a 10% coupon. The exact discount is $1.999, so the 
 
 ## Error model
 
-*To come.*
+The full list of codes, with the details each one carries, is in [docs/API.md](docs/API.md#errors).
+
+- **One shape for every error:** `{"error": {"code", "message", "details"}}`. That includes validation errors, unknown routes (404) and wrong methods (405), which FastAPI would otherwise return as `{"detail": ...}`. A client needs one parser.
+- **`code` is the contract.** Codes are stable upper-case names in `ErrorCode` (`app/domain/errors.py`). `message` is for people and can change. `details` carries what a client needs to act, such as `requested` and `available` for `INSUFFICIENT_STOCK`.
+- **The status says what kind of failure it is.** 404: the id in the path does not exist. 422: the input can never be valid as sent. 409: the input is valid, but conflicts with the current state (out of stock, cart already checked out), so it may succeed later. The mapping from code to status is one table, `HTTP_STATUS`, next to the codes.
+- **Services raise, `main.py` translates.** A service raises `DomainError(code, message, details)`, and one exception handler turns it into the response. Services know nothing about HTTP, and routes have no error handling of their own.
+- **Errors are checked in a fixed order**, so a request with two problems always gets the same code. For a cart change: validation, then cart exists, then cart is open, then product exists, then stock. `docs/API.md` lists the order for each endpoint.
+- **Validation is strict where it matters.** `quantity` must be a JSON integer: `true`, `"2"` and `1.5` are refused instead of being read as 1 or 2. Product ids are limited to the `BIGINT` range, so a huge id is a 422 instead of a database error.
+- **OpenAPI shows the real shape.** Each route declares its codes through `error_responses()`, which also replaces FastAPI's default 422 schema.
+
+Rejected: plain FastAPI `HTTPException(detail=...)`. Its 422 shape is different from the 4xx shape. Its codes would be free text spread across routes, with no single list for clients or tests.
 
 ## Implemented and deferred
 

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Status
 
-This repository is a take-home assignment: a checkout and rewards backend for an ecommerce store. The full brief is in `assignment.md`. Read it before you make design decisions. The stack is FastAPI + Postgres 17 + SQLAlchemy 2.0 (psycopg3) + Alembic, managed with `uv`; the draft design is in `docs/LLD.md`. The schema, migrations and seed data exist; routers and services do not yet. Add a short architecture section here when they have code.
+This repository is a take-home assignment: a checkout and rewards backend for an ecommerce store. The full brief is in `assignment.md`. Read it before you make design decisions. The stack is FastAPI + Postgres 17 + SQLAlchemy 2.0 (psycopg3) + Alembic, managed with `uv`; the approved design is in `docs/LLD.md`, the endpoints in `docs/API.md`. Products and carts are built; checkout, orders and admin are next.
 
 ## Commands
 
@@ -23,6 +23,15 @@ make db-reset                                     # drop the volume, fresh Postg
 ```
 
 Postgres runs from `docker/db/Dockerfile` (postgres:17) via `compose.yaml`. The init script creates `uniblox` (app) and `uniblox_test` (tests); URLs are in `.env.example` and default in `app/domain/config.py`.
+
+## Architecture
+
+- `app/api/*.py` routers only translate HTTP: one service call per request, sync `def` routes (they run on the thread pool, so requests really overlap). Declare each route's error codes with `responses=error_responses(...)` from `app/schemas.py`.
+- `app/services/*.py` take a `Session` argument and wrap their work in one `with session.begin():`. Build the response model inside that block. Never import `SessionLocal` in a service: the tests route traffic to `uniblox_test` by overriding `get_session`.
+- Failures: raise `DomainError(ErrorCode.X, message, details)`. Add new codes to `ErrorCode` and `HTTP_STATUS` in `app/domain/errors.py` (404 unknown id, 422 invalid input, 409 conflict with current state), and to the error table in `docs/API.md`. `app/main.py` turns every error into `{"error": {"code", "message", "details"}}`.
+- Locks, always in this order: cart row (`FOR UPDATE`), then product rows by id, then the coupon. Cart item edits take the cart lock.
+- Money: only through `app/domain/pricing.py` (integer cents).
+- Race tests: hold the contested lock on the `db` session, start the requests in threads (one `TestClient(app, raise_server_exceptions=False)` each), call `wait_until_blocked(n)`, then `db.commit()` to release. Check that the test fails with the lock removed; a race test that passes either way proves nothing.
 
 ## Schema rules
 

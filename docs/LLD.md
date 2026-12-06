@@ -251,7 +251,7 @@ There is no authentication. Everything under `/admin` is treated as an administr
 | `GET /products` | Shopper | 200 product list | None |
 | `POST /carts` | Shopper | 201 empty cart | None |
 | `GET /carts/{id}` | Shopper | 200 lines at current prices, subtotal | 404 `CART_NOT_FOUND` |
-| `PUT /carts/{id}/items/{product_id}` | Shopper | 200 cart (sets the exact quantity) | 404 `PRODUCT_NOT_FOUND`, 422 `VALIDATION_ERROR`, 409 `INSUFFICIENT_STOCK`, 409 `CART_ALREADY_CHECKED_OUT` |
+| `PUT /carts/{id}/items/{product_id}` | Shopper | 200 cart (sets the exact quantity) | 404 `CART_NOT_FOUND`, 404 `PRODUCT_NOT_FOUND`, 422 `VALIDATION_ERROR`, 409 `INSUFFICIENT_STOCK`, 409 `CART_ALREADY_CHECKED_OUT` |
 | `DELETE /carts/{id}/items/{product_id}` | Shopper | 200 cart (safe to repeat) | 404 `CART_NOT_FOUND`, 409 `CART_ALREADY_CHECKED_OUT` |
 | `POST /carts/{id}/checkout` | Shopper | 201 order, or 200 for a repeat | 422 `CART_EMPTY`, 422 `COUPON_NOT_FOUND`, 409 `INSUFFICIENT_STOCK`, 409 `PRICE_CHANGED`, 409 `COUPON_ALREADY_REDEEMED`, 409 `CART_ALREADY_CHECKED_OUT` |
 | `GET /orders/{id}` | Shopper | 200 order with copied lines and totals | 404 `ORDER_NOT_FOUND` |

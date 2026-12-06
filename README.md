@@ -2,7 +2,7 @@
 
 A backend for an ecommerce store. Customers create carts and check out, and every nth order makes a discount coupon available. The brief is in [assignment.md](assignment.md), and the draft design is in [docs/LLD.md](docs/LLD.md).
 
-**Status:** the database schema, migrations and seed data are done. The API has a single `GET /health` endpoint so far.
+**Status:** products and carts work, with one error format. Checkout, orders and the admin endpoints are next. See [docs/API.md](docs/API.md) for the endpoints.
 
 ## Stack
 
@@ -31,6 +31,7 @@ Then open:
 
 - http://localhost:8000/health, which returns `{"status": "ok"}`
 - http://localhost:8000/docs for the interactive OpenAPI docs
+- [docs/API.md](docs/API.md) for each endpoint's request, response and error codes, with `curl` examples
 
 ## Commands
 
@@ -117,13 +118,14 @@ Postgres must be running (`make db-up`). At the start of each run, the suite reb
 
 ```
 app/
-  main.py      FastAPI app and the /health endpoint
+  main.py      FastAPI app, /health, and the handlers that give every error one shape
   models.py    SQLAlchemy tables and their constraints
-  db.py        engine and session factory
+  db.py        engine, session factory, per-request session dependency
+  schemas.py   request and response bodies
   seed.py      sample products (make seed)
-  api/         HTTP routers (to come)
-  services/    business logic, one transaction per call (to come)
-  domain/      config.py (settings), pricing.py (money math); errors to come
+  api/         HTTP routers: shop.py (products, carts)
+  services/    business logic, one transaction per call: catalog.py, carts.py
+  domain/      config.py (settings), pricing.py (money math), errors.py (error codes)
 tests/         pytest suite
 migrations/    Alembic environment and migration files
 docker/db/     local Postgres image and init scripts
@@ -132,4 +134,4 @@ docs/          low-level design and diagrams
 
 ## Still to come
 
-API documentation for each endpoint will be added as the service is built. Design decisions are recorded in [DECISIONS.md](DECISIONS.md).
+Checkout, orders and the admin endpoints (coupons, report, product changes), with their entries in [docs/API.md](docs/API.md). Design decisions are recorded in [DECISIONS.md](DECISIONS.md).
