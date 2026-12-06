@@ -1,0 +1,35 @@
+"""Error codes a client can branch on. main.py turns a DomainError into the JSON error shape."""
+
+from enum import StrEnum
+from typing import Any
+
+
+class ErrorCode(StrEnum):
+    VALIDATION_ERROR = "VALIDATION_ERROR"
+    CART_NOT_FOUND = "CART_NOT_FOUND"
+    PRODUCT_NOT_FOUND = "PRODUCT_NOT_FOUND"
+    INSUFFICIENT_STOCK = "INSUFFICIENT_STOCK"
+    CART_ALREADY_CHECKED_OUT = "CART_ALREADY_CHECKED_OUT"
+
+
+# 404: an id that does not exist. 422: input that can never be valid.
+# 409: input that is valid, but conflicts with the current state (it may work later).
+HTTP_STATUS: dict[ErrorCode, int] = {
+    ErrorCode.VALIDATION_ERROR: 422,
+    ErrorCode.CART_NOT_FOUND: 404,
+    ErrorCode.PRODUCT_NOT_FOUND: 404,
+    ErrorCode.INSUFFICIENT_STOCK: 409,
+    ErrorCode.CART_ALREADY_CHECKED_OUT: 409,
+}
+
+
+class DomainError(Exception):
+    def __init__(self, code: ErrorCode, message: str, details: dict[str, Any] | None = None):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.details = details or {}
+
+    @property
+    def status_code(self) -> int:
+        return HTTP_STATUS[self.code]
