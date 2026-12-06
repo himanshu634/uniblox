@@ -1,5 +1,3 @@
-from concurrent.futures import ThreadPoolExecutor
-
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select, update
@@ -332,29 +330,16 @@ def test_a_failure_after_the_coupon_is_redeemed_rolls_everything_back(
 # --- Races --------------------------------------------------------------------------------
 #
 # Each test holds the contested lock on `db`, lets every request queue behind it, then lets
-# go, so the requests really overlap. Each one fails if its lock or guard is removed from
-# app/services/checkout.py.
+# go (the `race` fixture), so the requests really overlap. Each one fails if its lock or
+# guard is removed from app/services/checkout.py.
 
 
-def race(db: Session, wait_until_blocked, requests: list[tuple[str, dict | None]]) -> list:
-    """Send the requests at once while `db` holds a lock; release it once all are waiting."""
-
-    def post(url: str, body: dict | None):
-        return TestClient(app, raise_server_exceptions=False).post(url, json=body)
-
-    with ThreadPoolExecutor(len(requests)) as pool:
-        futures = [pool.submit(post, url, body) for url, body in requests]
-        wait_until_blocked(len(requests))
-        db.commit()  # Lets go of the lock.
-        return [future.result() for future in futures]
-
-
-def test_concurrent_checkouts_never_oversell(client, db, make_product, wait_until_blocked):
+def test_concurrent_checkouts_never_oversell(client, db, make_product, race):
     product = make_product(stock=1)
     carts = [new_cart(client, (product, 1)) for _ in range(5)]
 
     db.execute(select(Product).where(Product.id == product.id).with_for_update())
-    responses = race(db, wait_until_blocked, [(f"/carts/{c}/checkout", None) for c in carts])
+    responses = race([("POST", f"/carts/{c}/checkout", None) for c in carts])
 
     statuses = sorted(r.status_code for r in responses)
     assert statuses == [201, 409, 409, 409, 409]
@@ -363,15 +348,13 @@ def test_concurrent_checkouts_never_oversell(client, db, make_product, wait_unti
     assert order_count(db) == 1
 
 
-def test_concurrent_retries_of_one_cart_make_one_order(
-    client, db, make_product, wait_until_blocked
-):
+def test_concurrent_retries_of_one_cart_make_one_order(client, db, make_product, race):
     product = make_product(stock=10)
     cart_id = new_cart(client, (product, 2))
     url = f"/carts/{cart_id}/checkout"
 
     db.execute(select(Cart).where(Cart.id == cart_id).with_for_update())
-    responses = race(db, wait_until_blocked, [(url, None)] * 5)
+    responses = race([("POST", url, None)] * 5)
 
     assert sorted(r.status_code for r in responses) == [200, 200, 200, 200, 201]
     assert len({r.json()["id"] for r in responses}) == 1
@@ -379,7 +362,7 @@ def test_concurrent_retries_of_one_cart_make_one_order(
     assert order_count(db) == 1
 
 
-def test_concurrent_checkouts_redeem_a_coupon_once(client, db, make_product, wait_until_blocked):
+def test_concurrent_checkouts_redeem_a_coupon_once(client, db, make_product, race):
     first_product = make_product(stock=5)
     second_product = make_product(stock=5)
     code = make_coupon(db)
@@ -389,9 +372,7 @@ def test_concurrent_checkouts_redeem_a_coupon_once(client, db, make_product, wai
 
     db.execute(select(Coupon).where(Coupon.code == code).with_for_update())
     responses = race(
-        db,
-        wait_until_blocked,
-        [(f"/carts/{first}/checkout", body), (f"/carts/{second}/checkout", body)],
+        [("POST", f"/carts/{first}/checkout", body), ("POST", f"/carts/{second}/checkout", body)]
     )
 
     assert sorted(r.status_code for r in responses) == [201, 409]

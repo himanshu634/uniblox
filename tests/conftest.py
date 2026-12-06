@@ -1,11 +1,13 @@
 import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
+from httpx import Response
 from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -106,3 +108,55 @@ def wait_until_blocked(engine: Engine) -> Callable[[int], None]:
                 time.sleep(0.01)
 
     return wait
+
+
+@pytest.fixture
+def race(db: Session, wait_until_blocked: Callable[[int], None]) -> Callable[..., list[Response]]:
+    """Send requests at once while `db` holds a lock; release it once all of them wait on it.
+
+    The test takes the contested lock on `db` first. Each request runs in its own thread with
+    its own client, so they really overlap on the server. Each request is
+    (method, url, json body or None).
+    """
+
+    def run(requests: list[tuple[str, str, dict | None]]) -> list[Response]:
+        def send(method: str, url: str, body: dict | None) -> Response:
+            return TestClient(app, raise_server_exceptions=False).request(method, url, json=body)
+
+        with ThreadPoolExecutor(len(requests)) as pool:
+            futures = [pool.submit(send, *request) for request in requests]
+            wait_until_blocked(len(requests))
+            db.commit()  # Lets go of the lock.
+            return [future.result() for future in futures]
+
+    return run
+
+
+@pytest.fixture
+def place_order(client: TestClient, make_product: Callable[..., Product]) -> Callable[..., dict]:
+    """Place an order through the API: a new cart, one product, checkout. Returns the order."""
+
+    def place(product: Product | None = None, quantity: int = 1, coupon_code: str | None = None):
+        product = product or make_product()
+        cart_id = client.post("/carts").json()["id"]
+        put = client.put(f"/carts/{cart_id}/items/{product.id}", json={"quantity": quantity})
+        assert put.status_code == 200, put.json()
+        body = {"coupon_code": coupon_code} if coupon_code else None
+        response = client.post(f"/carts/{cart_id}/checkout", json=body)
+        assert response.status_code == 201, response.json()
+        return response.json()
+
+    return place
+
+
+@pytest.fixture
+def coupon_config(client: TestClient) -> Callable[..., None]:
+    """Set n and x for the API, so a test needs only a few orders to reach a milestone."""
+
+    def configure(every_n: int = 2, percent_x: int = 10) -> None:
+        settings = get_settings().model_copy(
+            update={"coupon_every_n": every_n, "coupon_percent_x": percent_x}
+        )
+        app.dependency_overrides[get_settings] = lambda: settings
+
+    return configure
