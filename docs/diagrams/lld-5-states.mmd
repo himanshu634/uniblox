@@ -1,9 +1,0 @@
-graph LR
-  subgraph cart["Cart"]
-    newcart(["POST /carts"]) --> open["OPEN<br/>items can be set or removed"]
-    open -- "checkout commits" --> done["CHECKED_OUT<br/>read-only, item edits get 409"]
-  end
-  subgraph coupon["Coupon"]
-    gen(["admin generates at milestone k x n"]) --> avail["AVAILABLE<br/>a failed checkout leaves it here"]
-    avail -- "checkout with this code commits" --> used["REDEEMED<br/>any later use gets 409"]
-  end
