@@ -76,7 +76,7 @@ The code enforces each rule; the database constraint catches anything the code m
 | A cart becomes at most one order, even on retry | Cart row lock, then a status check | `UNIQUE orders.cart_id` | 200 same order, or 409 `CART_ALREADY_CHECKED_OUT` |
 | A coupon is redeemed once, even under a race | `UPDATE coupons ... WHERE redeemed_at IS NULL` | `UNIQUE orders.coupon_code` | 409 `COUPON_ALREADY_REDEEMED` |
 | A failed checkout changes nothing | One transaction; any error rolls back | None needed | The error code; stock and coupon unchanged |
-| One coupon per milestone | Advisory lock around generation | `UNIQUE coupons.milestone_order_count` | 409 `NO_ELIGIBLE_MILESTONE` |
+| One coupon per milestone, even on retry | Advisory lock, then look up the named milestone | `UNIQUE coupons.milestone_order_count` | 200 the existing coupon |
 | Totals are exact and never negative | Integer cents; discount rounded down once | `CHECK 0 <= discount <= subtotal`, `total = subtotal - discount` | Not applicable |
 | Past orders ignore product changes | Name and unit price copied into `order_items` | `CHECK line_total = price x quantity` | Not applicable |
 | The report is read-only and adds up | One `REPEATABLE READ, READ ONLY` transaction | Nothing to write to | Not applicable |
@@ -207,20 +207,21 @@ sequenceDiagram
 ## 5. Coupon generation
 
 - Every placed order counts toward the milestone, including orders that used a coupon. With no cancellations, the count only rises.
-- Each admin call makes one coupon for the oldest milestone not yet rewarded. Missed milestones stay claimable.
-- An advisory lock lets one generator run at a time, at read committed, so the second generator sees the first one's coupon and picks the next milestone. The unique milestone column is a backstop: if the lock were missing, a duplicate would fail with a 500 instead of creating a second coupon.
+- The admin names the milestone to reward (`milestone_order_count`). It is the request's key: a milestone that already has its coupon returns that coupon with 200, so a retry never makes a second one. Missed milestones stay claimable, in any order.
+- An advisory lock lets one generator run at a time, at read committed, so a second request for the same milestone sees the first one's coupon and returns it. The unique milestone column is a backstop: if the lock were missing, a duplicate would fail with a 500 instead of creating a second coupon.
 - Coupons never expire. Anyone with the code can use it once. The percent is copied from `x` when the coupon is made.
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 400}}}%%
 graph TD
-  start(["POST /admin/coupons"]) --> lock["BEGIN, take advisory lock<br/>one generator at a time"]
-  lock --> count["orders = count of placed orders"]
-  count --> eligible["eligible milestones = orders // n"]
-  eligible --> rewarded["rewarded = milestone_order_count<br/>values already in coupons"]
-  rewarded --> pick{"lowest k up to eligible<br/>with k x n not rewarded?"}
-  pick -- "none" --> none["409 NO_ELIGIBLE_MILESTONE<br/>returns orders so far<br/>and the next milestone"]
-  pick -- "found k" --> insert["INSERT coupon<br/>code = random, milestone = k x n,<br/>percent_off = x"]
+  start(["POST /admin/coupons<br/>milestone_order_count = m"]) --> lock["BEGIN, take advisory lock<br/>one generator at a time"]
+  lock --> exists{"coupon for m<br/>already?"}
+  exists -- "yes" --> replay(["200 that coupon<br/>(a retry, or a second admin)"])
+  exists -- "no" --> multiple{"m a multiple of n?"}
+  multiple -- "no" --> invalid["422 INVALID_MILESTONE"]
+  multiple -- "yes" --> reached{"orders placed >= m?"}
+  reached -- "no" --> notyet["409 MILESTONE_NOT_REACHED<br/>with orders placed"]
+  reached -- "yes" --> insert["INSERT coupon<br/>code = random, milestone = m,<br/>percent_off = x"]
   insert --> commit["COMMIT"]
   commit --> created(["201 coupon"])
   insert -. "unique violation on milestone:<br/>only if the lock were missing, 500" .-> backstop["500, nothing written"]
@@ -255,7 +256,7 @@ There is no authentication. Everything under `/admin` is treated as an administr
 | `DELETE /carts/{id}/items/{product_id}` | Shopper | 200 cart (safe to repeat) | 404 `CART_NOT_FOUND`, 409 `CART_ALREADY_CHECKED_OUT` |
 | `POST /carts/{id}/checkout` | Shopper | 201 order, or 200 for a repeat | 422 `CART_EMPTY`, 422 `COUPON_NOT_FOUND`, 409 `INSUFFICIENT_STOCK`, 409 `PRICE_CHANGED`, 409 `COUPON_ALREADY_REDEEMED`, 409 `CART_ALREADY_CHECKED_OUT` |
 | `GET /orders/{id}` | Shopper | 200 order with copied lines and totals | 404 `ORDER_NOT_FOUND` |
-| `POST /admin/coupons` | Admin | 201 coupon for the oldest unrewarded milestone | 409 `NO_ELIGIBLE_MILESTONE` |
+| `POST /admin/coupons` | Admin | 201 coupon for the named milestone, or 200 if it already has one | 422 `INVALID_MILESTONE`, 409 `MILESTONE_NOT_REACHED` |
 | `GET /admin/coupons` | Admin | 200 coupons with status | None |
 | `GET /admin/report` | Admin | 200 summary; never writes | None |
 | `PATCH /admin/products/{id}` | Admin | 200 product (new price, or stock change by an amount) | 404 `PRODUCT_NOT_FOUND`, 422 `VALIDATION_ERROR`, 409 `STOCK_WOULD_GO_NEGATIVE` |

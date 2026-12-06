@@ -37,8 +37,8 @@ Clients branch on `code`. `message` is for people and can change. `details` hold
 | HTTP status | Meaning | Codes |
 |---|---|---|
 | 404 | The id in the path does not exist | `CART_NOT_FOUND`, `PRODUCT_NOT_FOUND`, `ORDER_NOT_FOUND` |
-| 409 | The request is valid, but conflicts with the current state. It may succeed later or after a change. | `INSUFFICIENT_STOCK`, `CART_ALREADY_CHECKED_OUT`, `PRICE_CHANGED`, `COUPON_ALREADY_REDEEMED`, `NO_ELIGIBLE_MILESTONE`, `STOCK_WOULD_GO_NEGATIVE` |
-| 422 | The request can never be valid as sent | `VALIDATION_ERROR`, `CART_EMPTY`, `COUPON_NOT_FOUND` |
+| 409 | The request is valid, but conflicts with the current state. It may succeed later or after a change. | `INSUFFICIENT_STOCK`, `CART_ALREADY_CHECKED_OUT`, `PRICE_CHANGED`, `COUPON_ALREADY_REDEEMED`, `MILESTONE_NOT_REACHED`, `STOCK_WOULD_GO_NEGATIVE` |
+| 422 | The request can never be valid as sent | `VALIDATION_ERROR`, `CART_EMPTY`, `COUPON_NOT_FOUND`, `INVALID_MILESTONE` |
 
 The `details` of each code:
 
@@ -52,7 +52,8 @@ The `details` of each code:
 | `CART_EMPTY` | `cart_id` |
 | `PRICE_CHANGED` | `expected_subtotal_cents`, `actual_subtotal_cents` |
 | `COUPON_NOT_FOUND`, `COUPON_ALREADY_REDEEMED` | `coupon_code` (upper case, as matched) |
-| `NO_ELIGIBLE_MILESTONE` | `orders_placed`, `next_milestone` (the order count at which the next coupon can be made) |
+| `INVALID_MILESTONE` | `milestone_order_count` (as sent), `every_n` |
+| `MILESTONE_NOT_REACHED` | `milestone_order_count` (as sent), `orders_placed` |
 | `STOCK_WOULD_GO_NEGATIVE` | `product_id`, `stock` (now), `stock_change` (as sent) |
 | `VALIDATION_ERROR` | `errors`, see below |
 | 500 | An unexpected server failure. The message is fixed and `details` is empty; the cause is in the server log. | `INTERNAL_ERROR` |
@@ -245,9 +246,19 @@ The coupon rule has two settings, read from the environment (see `.env.example`)
 
 ### `POST /admin/coupons`
 
-Makes one coupon for the oldest milestone (n, 2n, 3n ...) that the order count has reached and that has no coupon yet. If the administrator missed a milestone, it can still be claimed: each call makes one coupon, oldest first. Every placed order counts, including orders that used a coupon. No request body.
+Makes the coupon for one milestone (n, 2n, 3n ...). Every placed order counts toward the milestones, including orders that used a coupon. A milestone the administrator missed can still be claimed later, in any order.
 
-**201** with the coupon:
+**Request**
+
+```json
+{"milestone_order_count": 5}
+```
+
+`milestone_order_count` is required: a JSON integer of 1 or more. To find the open milestones, take the multiples of `n` up to `orders_placed` (from `GET /admin/report`) and leave out those in `GET /admin/coupons`.
+
+**Safe to retry.** The milestone is the key of the request. If it already has its coupon, the response is **200** with that coupon, whether it is still available or already used, and nothing new is made. A retry after a lost response therefore gets the same coupon.
+
+**201** with the new coupon:
 
 ```json
 {
@@ -265,13 +276,19 @@ The code is 10 random characters, upper case, without the look-alikes 0, O, 1, I
 
 | Status | Code | When |
 |---|---|---|
-| 409 | `NO_ELIGIBLE_MILESTONE` | Every milestone reached so far already has a coupon. `details`: `orders_placed`, `next_milestone` |
+Errors, in the order they are checked:
 
-Two calls at the same time make coupons for two different milestones, or one coupon and one 409. They never make two coupons for one milestone.
+| Status | Code | When |
+|---|---|---|
+| 422 | `VALIDATION_ERROR` | No body, or `milestone_order_count` is missing or not a JSON integer from 1 to 2^31-1 |
+| 422 | `INVALID_MILESTONE` | The number is not a multiple of `n`. `details`: `milestone_order_count`, `every_n` |
+| 409 | `MILESTONE_NOT_REACHED` | Fewer orders than the milestone have been placed. `details`: `milestone_order_count`, `orders_placed` |
+
+A milestone that already has its coupon is checked first, before these errors, so a retry gets its coupon back even if `n` has changed since. Several calls for the same milestone at the same time make one coupon: one call gets 201, the others 200 with the same coupon.
 
 ### `GET /admin/coupons`
 
-Every coupon, oldest milestone first, in the shape above. `status` is `AVAILABLE` or `REDEEMED`. A redeemed coupon has `redeemed_at` and the `order_id` of the order that used it.
+Every coupon, lowest milestone first, in the shape above. `status` is `AVAILABLE` or `REDEEMED`. A redeemed coupon has `redeemed_at` and the `order_id` of the order that used it.
 
 **200** with a list of coupons. No error cases.
 
@@ -345,7 +362,7 @@ The admin endpoints have their own:
 
 | Test | Requests | Result |
 |---|---|---|
-| `tests/test_coupons.py::test_concurrent_generation_gives_each_milestone_one_coupon` | 2 generations with 2 milestones open | Both 201, for milestones 2 and 4 |
+| `tests/test_coupons.py::test_concurrent_requests_for_one_milestone_make_one_coupon` | 3 requests for milestone 2 at once | One 201, two 200 with the same coupon |
 | `tests/test_report.py::test_report_reads_one_snapshot_while_an_order_commits` | An order commits in the middle of a report | The report does not count it, and its numbers still add up |
 | `tests/test_admin_products.py::test_concurrent_restocks_all_count` | 5 restocks of +1 | Stock rises by exactly 5 |
 
@@ -366,7 +383,7 @@ curl -s -X PUT localhost:8000/carts/$CART2/items/6 -H 'content-type: application
 
 # Admin
 curl -s -X PATCH localhost:8000/admin/products/6 -H 'content-type: application/json' -d '{"stock_change": 5}'   # restock
-curl -s -X POST localhost:8000/admin/coupons   # 409 until 5 orders are placed (n = 5)
+curl -s -X POST localhost:8000/admin/coupons -H 'content-type: application/json' -d '{"milestone_order_count": 5}'   # 409 until 5 orders are placed (n = 5)
 curl -s localhost:8000/admin/coupons
 curl -s localhost:8000/admin/report
 ```

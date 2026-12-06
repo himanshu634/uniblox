@@ -9,7 +9,7 @@ This file records the design decisions, written as each one was made. The design
 | Stock never goes below zero | `ck_products_stock_not_negative` | `app/services/checkout.py` (done): product rows locked `FOR UPDATE` in id order, stock checked under the lock |
 | A cart becomes at most one order, even on retry | `uq_orders_cart_id` | `app/services/checkout.py` (done): cart row lock, then a status check; a retry gets the existing order |
 | A coupon is redeemed at most once, even under a race | `uq_orders_coupon_code` | `app/services/checkout.py` (done): guarded `UPDATE ... WHERE redeemed_at IS NULL` |
-| A milestone gets at most one coupon | `uq_coupons_milestone_order_count` | `app/services/coupons.py` (done): advisory lock around generation, oldest open milestone first |
+| A milestone gets at most one coupon | `uq_coupons_milestone_order_count` | `app/services/coupons.py` (done): advisory lock around generation; a request for a milestone that has its coupon returns it |
 | Order totals are exact and never negative | `ck_orders_total_matches`, `ck_orders_discount_range` | `app/domain/pricing.py` (done): integer cents, discount rounded down once |
 | Past orders ignore later product changes | `order_items` copies name and price; `ck_order_items_line_total_matches` | `app/services/checkout.py` (done): checkout copies each line |
 | A failed checkout changes nothing | One transaction per checkout | `app/services/checkout.py` (done): every write is in one `session.begin()`; any error rolls all of them back |
@@ -128,21 +128,35 @@ This file records the design decisions, written as each one was made. The design
 
 **Consequences:** The cart-change error had a flat shape before checkout was built. It changed before anyone used it. For the same reason, `CART_ALREADY_CHECKED_OUT` carries `order_id` as well as `cart_id` on every route, so a client that finds a cart already used can fetch its order.
 
-## Decision: An advisory lock serialises coupon generation
+## Decision: The admin names the milestone, which makes generation safe to retry
 
-**Context:** Two administrators, or a retried request, can generate coupons at the same moment. Each generator counts orders, finds the oldest milestone without a coupon, and inserts one. If both read before either inserts, both pick the same milestone.
+**Context:** The first version of `POST /admin/coupons` took no body and made the coupon for the oldest milestone without one. That was safe under concurrency but not under retries: if the response was lost after the commit, a retry made the coupon for the *next* open milestone. One request could therefore make two coupons, which is the retry problem the brief asks to prevent.
 
 **Options considered:**
-1. Rely on `uq_coupons_milestone_order_count` alone, and turn the unique violation into `409 NO_ELIGIBLE_MILESTONE`.
+1. Keep the server choosing the milestone, and add an optional `Idempotency-Key` header stored on the coupon (a new unique column).
+2. The admin names the milestone in the body, and the milestone is the key: a milestone that has its coupon returns it.
+
+**Choice:** Option 2. `{"milestone_order_count": 10}` is required.
+
+**Why:** It is the same idea as checkout, where the cart is the key: the request carries a natural key that already has a unique constraint, so no new column, table or header is needed. Every request is safe to retry, not only those that remember to send a header. Naming the milestone also makes the admin's intent explicit: "reward the 10th order", not "reward whatever is next".
+
+**Consequences:** The admin must know which milestone to ask for: the multiples of `n` up to the order count in the report, without those already in the coupon list. A wrong number gets a clear error: `422 INVALID_MILESTONE` if it is not a multiple of `n`, `409 MILESTONE_NOT_REACHED` if there are not enough orders yet. Milestones can be claimed in any order. The lookup of an existing coupon comes before those checks, so a retry gets its coupon back even if `n` changed in between. `NO_ELIGIBLE_MILESTONE` no longer exists.
+
+## Decision: An advisory lock serialises coupon generation
+
+**Context:** Two administrators, or a request and its retry, can ask for the same milestone at the same moment. Each one looks for a coupon for that milestone, finds none, and inserts one. If both look before either inserts, both insert.
+
+**Options considered:**
+1. Rely on `uq_coupons_milestone_order_count` alone: catch the unique violation, roll back, read the winner's coupon in a new transaction, and return it.
 2. Serializable isolation, with a retry when Postgres reports a conflict.
 3. Lock a row that every generator must update, such as a settings or counter row.
 4. A transaction-level advisory lock (`pg_advisory_xact_lock`) taken first, then the reads, at read committed.
 
 **Choice:** Option 4, with the unique constraint kept as a backstop.
 
-**Why:** Option 1 keeps the data correct but gives a wrong answer. When milestones 5 and 10 are both open, the losing generator would hear "no eligible milestone" although 10 is open. Option 2 needs a retry loop in the service. Option 3 needs a table that exists only to be locked. The advisory lock is one line, it is released at commit or rollback, and it blocks nothing else: checkouts never take it. Because the transaction is at read committed, the second generator's queries start after the first one commits, so it sees the new coupon and picks the next milestone. At repeatable read this would break: the snapshot would be taken before the wait.
+**Why:** Option 1 works, but a failed insert aborts the transaction, so the service needs a catch, a rollback and a second transaction just for this path. Option 2 needs a retry loop in the service. Option 3 needs a table that exists only to be locked. The advisory lock is one line, it is released at commit or rollback, and it blocks nothing else: checkouts never take it. Because the transaction is at read committed, the second request's lookup starts after the first one commits, so it finds the new coupon and returns it. At repeatable read this would break: the snapshot would be taken before the wait.
 
-**Consequences:** Generation runs one at a time, which is fine for an admin action. `test_concurrent_generation_gives_each_milestone_one_coupon` opens two milestones and runs two generators at once; both get a coupon, for different milestones. With the lock removed, a run with both generators held at the insert gave one 201 for milestone 2 and one 500 from the unique constraint, and milestone 4 got no coupon. The unique violation is left as a 500 because, with the lock in place, it cannot happen; it would only mean a bug.
+**Consequences:** Generation runs one at a time, which is fine for an admin action. `test_concurrent_requests_for_one_milestone_make_one_coupon` sends three requests for one milestone at once: one gets 201, two get 200 with the same coupon. With the lock removed and the three requests held just before their insert, the result was one 201 and two 500s from the unique constraint: still one coupon, but the retries failed instead of getting it. (With the lock removed, the test itself fails earlier, because nothing waits on the lock it holds.) The unique violation is left as a 500 because, with the lock in place, it cannot happen; it would only mean a bug.
 
 ## Decision: The report reads one REPEATABLE READ, READ ONLY snapshot
 
@@ -179,7 +193,7 @@ The brief leaves these open. Each rule below is the one the service implements. 
 **Coupons**
 
 - **Which orders count toward a milestone.** Every placed order counts, including orders that used a coupon. Failed checkouts do not count. There are no cancellations, so the count only goes up.
-- **Missed milestones.** One admin request makes one coupon, for the oldest milestone (n, 2n, 3n, ...) that the order count has reached and that has no coupon yet. If the admin is late, the earlier milestones can still be claimed, one call each. If no milestone is open, the response is `409 NO_ELIGIBLE_MILESTONE` with the order count and the next milestone.
+- **Which milestone a request rewards.** The admin names it (`milestone_order_count`). A milestone the admin missed can still be claimed later, in any order. Asking again for a milestone that has its coupon returns that coupon with 200, so retries are safe (see "The admin names the milestone").
 - **Changing x.** Each coupon keeps the percent it was made with. A new `x` applies only to coupons made after the change.
 - **Changing n.** Milestones are worked out with the current `n`. Coupons that already exist keep their milestone. So if `n` moves from 5 to 3 after the coupons for 5 and 10 were made, the milestones 3, 6 and 9 become claimable too. Changing `n` is a configuration change and a restart, not an API call, and the brief does not say what should happen to earlier milestones. Counting from the current `n` is the simplest rule to explain, and it never takes back a coupon.
 - **Who can use a coupon.** Anyone with the code, once. Coupons never expire. There are no customer accounts in the brief.
@@ -273,7 +287,7 @@ Rejected: plain FastAPI `HTTPException(detail=...)`. Its 422 shape is different 
 | Authentication, and admin authorisation | The brief says it is not needed | An auth layer in front of `/admin`; carts tied to a customer instead of "holding the id" |
 | Coupon expiry, per-customer coupons, minimum order value | Not in the brief | Columns on `coupons` and checks in `_redeem_coupon` |
 | Order cancellation and refunds | No such operation in the brief, so the order count only rises | A rule for what a cancellation does to milestones, stock and a used coupon |
-| An idempotency key for coupon generation | A retried `POST /admin/coupons` after a lost response makes a coupon for the *next* open milestone, if there is one; it never makes two for one milestone | Let the admin name the milestone (`{"milestone_order_count": 10}`), so a retry gets 409 or the same coupon |
+| A list of open milestones | The admin can work them out from the report and the coupon list | An `open_milestones` field in the report, or `GET /admin/milestones` |
 | Listing orders, and paging the coupon list | Not required; the lists are small here | `GET /orders` with a cursor, and a cursor on `GET /admin/coupons` |
 | Timeouts on lock waits in the app | Requests wait on locks held for milliseconds; the tests set `lock_timeout` | `lock_timeout` and `statement_timeout` on the app engine, with a 503 code for a timeout |
 | CI | Runs locally with `make test` | A GitHub Actions job with a Postgres service |
@@ -299,7 +313,8 @@ Claude Code was used for most of the typing: scaffolding the project, drafting t
 That rule caught or prevented real mistakes:
 
 - **A coupon race test that could not fail.** The first idea for testing concurrent coupon generation used one open milestone and expected one 201 and one 409. Without the advisory lock, the unique constraint would produce the same result, so the test would pass with the lock removed. It was rejected for a test with two open milestones, where the correct result is two coupons, and a run without the lock was checked to fail.
-- **An approved rule that was wrong.** The approved LLD mapped a unique violation on a milestone to `409 NO_ELIGIBLE_MILESTONE`. When the generation code was planned, this turned out to give a false answer when another milestone is open. It was changed to a 500 backstop, and the LLD diagram was updated.
+- **A generation endpoint that was not safe to retry.** The first coupon generation design, drafted with AI and approved, let the server pick the oldest open milestone. While listing the deferred work, it turned out that a retry after a lost response would make a second coupon, for the next milestone. The design was changed so the admin names the milestone, which works as the request's key (see "The admin names the milestone").
+- **An approved rule that was wrong.** The approved LLD mapped a unique violation on a milestone to `409 NO_ELIGIBLE_MILESTONE` (a code since removed). When the generation code was planned, this turned out to give a false answer when another milestone is open. It was changed to a 500 backstop, and the LLD diagram was updated.
 - **A test that tested itself.** A first draft of the "report cannot write" test set the read-only option itself and then checked that it was set, which never touched the report code. It was rewritten to slip a write into the real report and expect it to fail, and a run with the setting removed confirmed that the test catches it.
 - **An error contract that would have broken.** The LLD had checkout list every short line in `INSUFFICIENT_STOCK`, but the cart endpoint already used a flat shape, and the error model promises one shape per code. The conflict was raised and decided before the checkout code: one list shape for both routes.
 
@@ -309,7 +324,7 @@ Generated code was also checked by running it, not only by tests: the checkout a
 
 What to examine first, in order:
 
-1. **The retry of coupon generation.** It is the one admin operation that is not safe to repeat: after a lost response, a retry can make the coupon for the next milestone. Decide whether the admin should name the milestone, and test the retry.
+1. **Finding the open milestones.** The admin now has to work out which milestone to ask for. Check how awkward that is in practice, and add `open_milestones` to the report if it is.
 2. **Lock and statement timeouts on the app engine.** Add them, give a timeout its own error code, and test that a request waiting on a held lock fails cleanly instead of hanging.
 3. **A load run outside the test suite.** Fire a few hundred concurrent checkouts at one limited product from a script, with retries, and check stock, orders and the report afterwards. The race tests prove each lock; a load run would show connection pool limits and timing under real contention.
 4. **CI.** A GitHub Actions job that starts Postgres and runs `make lint` and `make test`, so the race tests run on every change.
