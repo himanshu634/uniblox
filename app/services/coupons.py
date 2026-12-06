@@ -46,7 +46,8 @@ def generate_coupon(session: Session, every_n: int, percent_x: int) -> CouponVie
                 next_milestone += every_n
             raise DomainError(
                 ErrorCode.NO_ELIGIBLE_MILESTONE,
-                f"Every milestone up to {orders_placed} orders already has a coupon.",
+                f"No milestone is waiting for a coupon: {orders_placed} orders placed,"
+                f" the next coupon comes at {next_milestone}.",
                 {"orders_placed": orders_placed, "next_milestone": next_milestone},
             )
 
