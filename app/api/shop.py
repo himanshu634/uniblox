@@ -3,12 +3,19 @@
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Path, status
+from fastapi import APIRouter, Path, Response, status
 
 from app.db import SessionDep
 from app.domain.errors import ErrorCode
-from app.schemas import CartView, ProductOut, SetItemRequest, error_responses
-from app.services import carts, catalog
+from app.schemas import (
+    CartView,
+    CheckoutRequest,
+    OrderView,
+    ProductOut,
+    SetItemRequest,
+    error_responses,
+)
+from app.services import carts, catalog, checkout, orders
 
 router = APIRouter(tags=["shop"])
 
@@ -65,3 +72,48 @@ def remove_item(cart_id: uuid.UUID, product_id: ProductId, session: SessionDep) 
     """Remove a product from the cart. Removing a product that is not in the cart succeeds,
     so a retried request does not fail."""
     return carts.remove_item(session, cart_id, product_id)
+
+
+@router.post(
+    "/carts/{cart_id}/checkout",
+    status_code=status.HTTP_201_CREATED,
+    responses={
+        200: {"model": OrderView, "description": "A repeat of a checkout that already succeeded"},
+        **error_responses(
+            ErrorCode.VALIDATION_ERROR,
+            ErrorCode.CART_NOT_FOUND,
+            ErrorCode.CART_ALREADY_CHECKED_OUT,
+            ErrorCode.CART_EMPTY,
+            ErrorCode.INSUFFICIENT_STOCK,
+            ErrorCode.PRICE_CHANGED,
+            ErrorCode.COUPON_NOT_FOUND,
+            ErrorCode.COUPON_ALREADY_REDEEMED,
+        ),
+    },
+)
+def checkout_cart(
+    cart_id: uuid.UUID,
+    response: Response,
+    session: SessionDep,
+    body: CheckoutRequest | None = None,
+) -> OrderView:
+    """Turn the cart into an order, with an optional coupon. 201 with the new order.
+
+    Safe to retry: repeating a checkout that succeeded (same coupon, or none on both)
+    returns the same order with 200, and takes no more stock."""
+    body = body or CheckoutRequest()
+    order, created = checkout.checkout(
+        session, cart_id, body.coupon_code, body.expected_subtotal_cents
+    )
+    if not created:
+        response.status_code = status.HTTP_200_OK
+    return order
+
+
+@router.get(
+    "/orders/{order_id}",
+    responses=error_responses(ErrorCode.VALIDATION_ERROR, ErrorCode.ORDER_NOT_FOUND),
+)
+def get_order(order_id: uuid.UUID, session: SessionDep) -> OrderView:
+    """An order with the lines and prices copied at checkout, and how its total was reached."""
+    return orders.get_order(session, order_id)

@@ -6,7 +6,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.main import app
-from app.models import Cart, CartItem, CartStatus, Product
+from app.models import Cart, CartItem, Product
 
 
 def new_cart(client: TestClient) -> str:
@@ -173,18 +173,17 @@ def test_cart_shows_the_current_price(client, db: Session, make_product):
     assert cart["subtotal_cents"] == 2400
 
 
-def test_checked_out_cart_cannot_change(client, db: Session, make_product):
+def test_checked_out_cart_cannot_change(client, make_product):
     product = make_product()
     cart_id = new_cart(client)
     url = f"/carts/{cart_id}/items/{product.id}"
     client.put(url, json={"quantity": 1})
-    # Checkout does not exist yet, so mark the cart directly.
-    db.execute(update(Cart).where(Cart.id == cart_id).values(status=CartStatus.CHECKED_OUT))
-    db.commit()
+    order_id = client.post(f"/carts/{cart_id}/checkout").json()["id"]
 
     for response in [client.put(url, json={"quantity": 2}), client.delete(url)]:
         assert response.status_code == 409
         assert error_code(response) == "CART_ALREADY_CHECKED_OUT"
+        assert response.json()["error"]["details"] == {"cart_id": cart_id, "order_id": order_id}
     cart = client.get(f"/carts/{cart_id}").json()
     assert cart["status"] == "CHECKED_OUT"
     assert [line["quantity"] for line in cart["items"]] == [1]
