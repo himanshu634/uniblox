@@ -1,6 +1,6 @@
 # Decisions
 
-This file records the design decisions as they are made. Sections marked *to come* are filled in as the matching code is written. The draft design with diagrams is in [docs/LLD.md](docs/LLD.md).
+This file records the design decisions, written as each one was made. The design with diagrams is in [docs/LLD.md](docs/LLD.md), and every endpoint is documented in [docs/API.md](docs/API.md).
 
 ## Invariants
 
@@ -68,7 +68,7 @@ This file records the design decisions as they are made. Sections marked *to com
 1. An `Idempotency-Key` header with a table of stored responses.
 2. Use the cart: one cart can become at most one order.
 
-**Choice:** The cart, enforced by `UNIQUE orders.cart_id`. The checkout code (to come) locks the cart row first. If the cart is already checked out, it returns the existing order instead of creating a new one.
+**Choice:** The cart, enforced by `UNIQUE orders.cart_id`. The checkout code locks the cart row first. If the cart is already checked out, it returns the existing order instead of creating a new one.
 
 **Why:** The brief already says a cart is checked out at most once, so the cart id is a natural key. The client does not need to make or store a separate key. A header-based key would need its own table, an expiry rule and a way to compare request bodies. That is more code for the same guarantee here.
 
@@ -257,16 +257,60 @@ Rejected: plain FastAPI `HTTPException(detail=...)`. Its 422 shape is different 
 
 ## Implemented and deferred
 
-*To come.*
+**Implemented.** Every endpoint the brief asks for, plus a coupon list and an admin product change:
+
+- Products, carts (create, view, set an item, remove an item), checkout with an optional coupon and an optional expected subtotal, and order lookup.
+- Admin: coupon generation by milestone, coupon list, the summary report, and price and stock changes.
+- One error shape with a stable code for every failure, listed in `docs/API.md`.
+- Tests against a real Postgres, including race tests for oversell, checkout retries, coupon redemption, coupon generation and restocks, a rollback test, a report snapshot test and order snapshot tests. Each race test was run once against a version with its lock removed, and failed.
+
+**Deferred on purpose.** Each of these is real work that the brief does not need, and each would add code that has to be explained:
+
+| Deferred | Why it can wait | What it would take |
+|---|---|---|
+| Payments | The brief allows treating a committed checkout as paid | Orders start `PENDING`; stock and coupon are held until the provider confirms or the hold expires (see "No payment step") |
+| Stock reservation in carts, and cart expiry | Stock is checked at checkout under a lock, so it cannot oversell without it | A `reserved` column or table, an expiry time, and a job that releases expired holds |
+| Authentication, and admin authorisation | The brief says it is not needed | An auth layer in front of `/admin`; carts tied to a customer instead of "holding the id" |
+| Coupon expiry, per-customer coupons, minimum order value | Not in the brief | Columns on `coupons` and checks in `_redeem_coupon` |
+| Order cancellation and refunds | No such operation in the brief, so the order count only rises | A rule for what a cancellation does to milestones, stock and a used coupon |
+| An idempotency key for coupon generation | A retried `POST /admin/coupons` after a lost response makes a coupon for the *next* open milestone, if there is one; it never makes two for one milestone | Let the admin name the milestone (`{"milestone_order_count": 10}`), so a retry gets 409 or the same coupon |
+| Listing orders, and paging the coupon list | Not required; the lists are small here | `GET /orders` with a cursor, and a cursor on `GET /admin/coupons` |
+| Timeouts on lock waits in the app | Requests wait on locks held for milliseconds; the tests set `lock_timeout` | `lock_timeout` and `statement_timeout` on the app engine, with a 503 code for a timeout |
+| CI | Runs locally with `make test` | A GitHub Actions job with a Postgres service |
 
 ## Multiple instances and production scale
 
-*To come.*
+**Several app instances work as they are.** The app keeps no state between requests. Every rule is enforced by Postgres: row locks, the guarded updates, the advisory lock, and the unique and check constraints. These work the same whichever instance a request reaches, because they all meet in one database. A retry that lands on a different instance waits on the same cart lock and gets the same order. The advisory lock is per database, not per process, so coupon generation stays one at a time across instances. An in-memory store would not have this property; that is why it was not used.
+
+**What changes with production load:**
+
+- **Connections.** Each instance holds a pool, and every waiting request holds a connection. Put a pooler (PgBouncer, transaction mode) in front of Postgres. Transaction mode is safe here because the code uses only transaction-scoped locks (`FOR UPDATE`, `pg_advisory_xact_lock`), never session-level ones.
+- **Timeouts.** Set `lock_timeout` and `statement_timeout` on the app engine, so a stuck transaction makes a request fail fast with a clear code instead of tying up workers.
+- **Hot products.** Every checkout of one product waits on that product's row. That is what makes the last unit safe, and because the transaction is short, one row can serve many checkouts a second. A flash sale on one item would need more: shorter transactions, a reservation step that takes stock with one guarded `UPDATE` and fails fast, or stock split across several rows.
+- **The report.** It reads every order. At scale it would run on a read replica (a repeatable read snapshot works there too) or read totals kept per day and per product, written by checkout or by a job.
+- **Counting orders for milestones.** Generation counts all orders. With many orders, keep a counter row, updated in the checkout transaction, and read it under the advisory lock.
+- **Many regions or shards.** The milestone rule depends on one global order count, and the stock rule on one row per product. Both need a single primary. Sharding carts and orders by customer would work only with a separate global counter and inventory service, which is a different design.
+- **Retries from clients and load balancers.** Checkout is already safe to retry because the cart is the key. A client that loses the cart id cannot recover it; with accounts, a customer's open carts could be listed.
 
 ## AI use
 
-*To come.*
+Claude Code was used for most of the typing: scaffolding the project, drafting the design in `docs/LLD.md`, writing the code and tests, and drafting these documents. The work went in a fixed order: the business rules in `docs/LLD.md` were reviewed and approved before any endpoint code, each feature was planned and the plan approved before code, and every commit was reviewed. `CLAUDE.md` records the rules the AI had to follow. The most important of them is that a race test must be run once with its lock removed and must fail, because a race test that passes either way proves nothing.
+
+That rule caught or prevented real mistakes:
+
+- **A coupon race test that could not fail.** The first idea for testing concurrent coupon generation used one open milestone and expected one 201 and one 409. Without the advisory lock, the unique constraint would produce the same result, so the test would pass with the lock removed. It was rejected for a test with two open milestones, where the correct result is two coupons, and a run without the lock was checked to fail.
+- **An approved rule that was wrong.** The approved LLD mapped a unique violation on a milestone to `409 NO_ELIGIBLE_MILESTONE`. When the generation code was planned, this turned out to give a false answer when another milestone is open. It was changed to a 500 backstop, and the LLD diagram was updated.
+- **A test that tested itself.** A first draft of the "report cannot write" test set the read-only option itself and then checked that it was set, which never touched the report code. It was rewritten to slip a write into the real report and expect it to fail, and a run with the setting removed confirmed that the test catches it.
+- **An error contract that would have broken.** The LLD had checkout list every short line in `INSUFFICIENT_STOCK`, but the cart endpoint already used a flat shape, and the error model promises one shape per code. The conflict was raised and decided before the checkout code: one list shape for both routes.
+
+Generated code was also checked by running it, not only by tests: the checkout and admin flows were run with curl against the dev server, and the report was checked by hand against the orders.
 
 ## The next two hours
 
-*To come.*
+What to examine first, in order:
+
+1. **The retry of coupon generation.** It is the one admin operation that is not safe to repeat: after a lost response, a retry can make the coupon for the next milestone. Decide whether the admin should name the milestone, and test the retry.
+2. **Lock and statement timeouts on the app engine.** Add them, give a timeout its own error code, and test that a request waiting on a held lock fails cleanly instead of hanging.
+3. **A load run outside the test suite.** Fire a few hundred concurrent checkouts at one limited product from a script, with retries, and check stock, orders and the report afterwards. The race tests prove each lock; a load run would show connection pool limits and timing under real contention.
+4. **CI.** A GitHub Actions job that starts Postgres and runs `make lint` and `make test`, so the race tests run on every change.
+5. **Order cancellation semantics.** Not built, but it is the first business rule a reviewer is likely to ask to change. Write down what a cancellation does to stock, to a redeemed coupon, and to milestones that were already rewarded.
