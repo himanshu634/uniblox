@@ -96,7 +96,33 @@ This file records the design decisions as they are made. Sections marked *to com
 
 ## Ambiguities and chosen semantics
 
-*To come.* The proposals are in [docs/LLD.md](docs/LLD.md) sections 4 and 5: what happens when a price or the stock changes after an item is added, which orders count toward a milestone, and whether missed milestones can still be claimed.
+The brief leaves these open. Each rule below is the one the service implements. The flows are drawn in [docs/LLD.md](docs/LLD.md).
+
+**Carts and prices**
+
+- **A price changes after an item is added.** The cart stores only product and quantity, never a price. Viewing the cart shows current prices, and checkout charges the price at the moment it commits. A client that wants protection sends `expected_subtotal_cents` with the checkout. If the subtotal is different, checkout fails with `409 PRICE_CHANGED` and shows both amounts. Nothing is charged.
+- **Stock changes after an item is added.** Adding an item checks stock, but does not reserve it. The real check is at checkout, under a row lock. If stock is too low then, checkout fails with `409 INSUFFICIENT_STOCK` and lists the requested and available quantity for each product. Reserving stock in carts would let abandoned carts block real buyers, and the brief has no cart expiry.
+- **Setting an item.** `PUT /carts/{id}/items/{product_id}` sets the exact quantity, so repeating it gives the same result. A quantity of 0 or less is a validation error; removal is `DELETE`. Removing an item that is not in the cart succeeds, so a retried delete does not fail.
+- **A checked-out cart** is read-only. Changes to its items get `409 CART_ALREADY_CHECKED_OUT`. Carts never expire.
+- **An empty cart** cannot be checked out (`422 CART_EMPTY`).
+
+**Checkout retries**
+
+- **The same cart is checked out again.** If the request has the same coupon as the order (or no coupon on both), it is a retry, and the response is `200` with the existing order. With a different coupon, it is a new request for a cart that is already used, so the response is `409 CART_ALREADY_CHECKED_OUT` with the existing order id.
+
+**Coupons**
+
+- **Which orders count toward a milestone.** Every placed order counts, including orders that used a coupon. Failed checkouts do not count. There are no cancellations, so the count only goes up.
+- **Missed milestones.** One admin request makes one coupon, for the oldest milestone (n, 2n, 3n, ...) that the order count has reached and that has no coupon yet. If the admin is late, the earlier milestones can still be claimed, one call each. If no milestone is open, the response is `409 NO_ELIGIBLE_MILESTONE` with the order count and the next milestone.
+- **Changing x.** Each coupon keeps the percent it was made with. Changing `n` later does not move milestones that already have coupons.
+- **Who can use a coupon.** Anyone with the code, once. Coupons never expire. There are no customer accounts in the brief.
+- **Coupon codes** are random, stored in upper case, and matched case-insensitively.
+- **Unknown versus used coupon.** An unknown code is `422 COUPON_NOT_FOUND`. A code that was already redeemed is `409 COUPON_ALREADY_REDEEMED`. A failed checkout leaves its coupon available, because the redemption is part of the same transaction and is rolled back.
+
+**Admin**
+
+- No authentication. Every endpoint under `/admin` is treated as an administrator operation.
+- The report counts only placed orders and reads everything in one read-only transaction, so its numbers agree with each other.
 
 ## Transaction, concurrency and idempotency strategy
 

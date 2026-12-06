@@ -1,6 +1,6 @@
 # Checkout and rewards service: low-level design
 
-> **Status: draft.** The business rules here are proposed and not yet approved. When they are, the decisions move into `DECISIONS.md`.
+> **Status: approved (2026-12-07).** The business rules here are the ones the service implements. `DECISIONS.md` records them, with the reasons, under "Ambiguities and chosen semantics" and the decision entries.
 
 Postgres enforces every rule that matters. Each checkout is one transaction that locks the cart, then its products in id order, then the coupon. Retries, races and failures therefore end in exactly one order or none, and a failed checkout leaves stock and coupons untouched.
 
