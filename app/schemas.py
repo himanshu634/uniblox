@@ -2,9 +2,10 @@
 
 import uuid
 from datetime import datetime
-from typing import Annotated, Any
+from enum import StrEnum
+from typing import Annotated, Any, Self
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from app.domain.errors import HTTP_STATUS, ErrorCode
 from app.models import CartStatus
@@ -106,3 +107,65 @@ class OrderView(BaseModel):
     discount_cents: int
     total_cents: int
     placed_at: datetime
+
+
+class PatchProductRequest(BaseModel):
+    """An administrator's change to a product. Send at least one field."""
+
+    # The new price. Orders already placed keep the price they were charged.
+    unit_price_cents: Annotated[int, Field(ge=1, le=2**63 - 1, strict=True)] | None = None
+    # An amount to add to the stock (a restock) or to take from it (a negative number).
+    # An amount, not a new value, so two changes at once cannot overwrite each other.
+    stock_change: Annotated[int, Field(ge=-(2**31), le=2**31 - 1, strict=True)] | None = None
+
+    @model_validator(mode="after")
+    def changes_something(self) -> Self:
+        if self.unit_price_cents is None and self.stock_change is None:
+            raise ValueError("send unit_price_cents, stock_change or both")
+        if self.stock_change == 0:
+            raise ValueError("stock_change cannot be 0")
+        return self
+
+
+class CouponStatus(StrEnum):
+    AVAILABLE = "AVAILABLE"
+    REDEEMED = "REDEEMED"
+
+
+class CouponView(BaseModel):
+    code: str
+    # The order count that earned this coupon: n, 2n, 3n ...
+    milestone_order_count: int
+    percent_off: int
+    status: CouponStatus
+    created_at: datetime
+    redeemed_at: datetime | None
+    # The order that used the coupon, or null while it is available.
+    order_id: uuid.UUID | None
+
+
+class ProductSales(BaseModel):
+    product_id: int
+    # The product's name now. Each order keeps the name it was sold under.
+    name: str
+    quantity_sold: int
+    revenue_cents: int
+
+
+class CouponCounts(BaseModel):
+    generated: int
+    available: int
+    redeemed: int
+
+
+class ReportView(BaseModel):
+    """Totals over every placed order and every coupon, read from one snapshot."""
+
+    orders_placed: int
+    # The sum of the orders' subtotals, before discounts.
+    gross_revenue_cents: int
+    discounts_cents: int
+    # gross_revenue_cents - discounts_cents: the sum of the orders' totals.
+    net_revenue_cents: int
+    products: list[ProductSales]
+    coupons: CouponCounts

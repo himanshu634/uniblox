@@ -7,11 +7,12 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.api import shop
+from app.api import admin, shop
 from app.domain.errors import HTTP_STATUS, DomainError, ErrorCode
 
 app = FastAPI(title="Uniblox checkout and rewards service")
 app.include_router(shop.router)
+app.include_router(admin.router)
 
 
 @app.get("/health", tags=["ops"])

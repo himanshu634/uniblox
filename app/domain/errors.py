@@ -15,6 +15,8 @@ class ErrorCode(StrEnum):
     COUPON_ALREADY_REDEEMED = "COUPON_ALREADY_REDEEMED"
     PRICE_CHANGED = "PRICE_CHANGED"
     ORDER_NOT_FOUND = "ORDER_NOT_FOUND"
+    NO_ELIGIBLE_MILESTONE = "NO_ELIGIBLE_MILESTONE"
+    STOCK_WOULD_GO_NEGATIVE = "STOCK_WOULD_GO_NEGATIVE"
 
 
 # 404: an id that does not exist. 422: input that can never be valid.
@@ -30,6 +32,8 @@ HTTP_STATUS: dict[ErrorCode, int] = {
     ErrorCode.COUPON_ALREADY_REDEEMED: 409,
     ErrorCode.PRICE_CHANGED: 409,
     ErrorCode.ORDER_NOT_FOUND: 404,
+    ErrorCode.NO_ELIGIBLE_MILESTONE: 409,
+    ErrorCode.STOCK_WOULD_GO_NEGATIVE: 409,
 }
 
 
