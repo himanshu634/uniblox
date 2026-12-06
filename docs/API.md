@@ -11,8 +11,8 @@ All bodies are JSON. All money is integer cents (`1999` means $19.99). There is 
 | [`GET /carts/{cart_id}`](#get-cartscart_id) | Shopper | done |
 | [`PUT /carts/{cart_id}/items/{product_id}`](#put-cartscart_iditemsproduct_id) | Shopper | done |
 | [`DELETE /carts/{cart_id}/items/{product_id}`](#delete-cartscart_iditemsproduct_id) | Shopper | done |
-| `POST /carts/{cart_id}/checkout` | Shopper | to come |
-| `GET /orders/{order_id}` | Shopper | to come |
+| [`POST /carts/{cart_id}/checkout`](#post-cartscart_idcheckout) | Shopper | done |
+| [`GET /orders/{order_id}`](#get-ordersorder_id) | Shopper | done |
 | `POST /admin/coupons` | **Admin** | to come |
 | `GET /admin/coupons` | **Admin** | to come |
 | `GET /admin/report` | **Admin** | to come |
@@ -159,9 +159,88 @@ Removes a product from the cart. If the product is not in the cart, nothing chan
 | 404 | `CART_NOT_FOUND` | No cart has this id |
 | 409 | `CART_ALREADY_CHECKED_OUT` | The cart is already an order. `details`: `cart_id`, `order_id` |
 
+## Checkout and orders
+
+### `POST /carts/{cart_id}/checkout`
+
+Turns the cart into an order, at the prices and stock at that moment. The stock is taken, the cart becomes `CHECKED_OUT`, and a coupon, if one was sent, is redeemed. All of it happens in one transaction: a checkout that fails changes nothing, so the stock stays and the coupon stays available.
+
+There is no payment step. A checkout that commits counts as paid (see `DECISIONS.md`).
+
+**Request.** The body is optional, and so is each field:
+
+```json
+{"coupon_code": "SAVE10", "expected_subtotal_cents": 3998}
+```
+
+| Field | Meaning |
+|---|---|
+| `coupon_code` | A coupon to apply. It is matched case-insensitively, and surrounding spaces are ignored. 1 to 64 characters. |
+| `expected_subtotal_cents` | The subtotal that the client showed the shopper, as a JSON integer of 0 or more. If the subtotal at checkout is different because a price changed, checkout fails with `PRICE_CHANGED` and charges nothing. Leave it out to accept the current prices. |
+
+**201** with the new order:
+
+```json
+{
+  "id": "5b7e1f0c-8a52-4c5e-9d0e-2f6a1c3b4d5e",
+  "cart_id": "19ac5b93-9219-43d7-bab5-4ed542fa83fc",
+  "items": [
+    {
+      "product_id": 1,
+      "product_name": "Classic T-shirt",
+      "unit_price_cents": 1999,
+      "quantity": 1,
+      "line_total_cents": 1999
+    }
+  ],
+  "subtotal_cents": 1999,
+  "coupon_code": "SAVE10",
+  "discount_percent": 10,
+  "discount_cents": 199,
+  "total_cents": 1800,
+  "placed_at": "2026-12-07T10:15:00.123456Z"
+}
+```
+
+`total_cents = subtotal_cents - discount_cents`. The discount is `subtotal_cents * discount_percent // 100`: it is rounded down to a whole cent, once, on the whole order. Without a coupon, `coupon_code` and `discount_percent` are `null` and `discount_cents` is `0`. Each line is a copy of the product's name and price at checkout, so later product changes do not change the order.
+
+**200 for a retry.** If the cart is already checked out and the request has the same coupon as its order (or neither has one), the response is `200` with the existing order. Nothing changes and no stock is taken. A client that timed out can therefore send the same request again. `expected_subtotal_cents` is ignored on a retry.
+
+Errors, in the order they are checked:
+
+| Status | Code | When |
+|---|---|---|
+| 422 | `VALIDATION_ERROR` | `cart_id` is not a UUID, or a body field is not valid (`"100"`, `1.5`, `-1` or `true` for the subtotal; an empty or too-long coupon code) |
+| 404 | `CART_NOT_FOUND` | No cart has this id |
+| 409 | `CART_ALREADY_CHECKED_OUT` | The cart is already an order, and this request has a different coupon from that order. `details`: `cart_id`, `order_id` |
+| 422 | `CART_EMPTY` | The cart has no items. `details.cart_id` |
+| 409 | `INSUFFICIENT_STOCK` | At least one line wants more than the stock now. `details.items` lists every short line: `product_id`, `requested`, `available` |
+| 409 | `PRICE_CHANGED` | `expected_subtotal_cents` was sent, and the subtotal now is different. `details`: `expected_subtotal_cents`, `actual_subtotal_cents` |
+| 422 | `COUPON_NOT_FOUND` | No coupon has this code. `details.coupon_code` |
+| 409 | `COUPON_ALREADY_REDEEMED` | The coupon was used by another order. `details.coupon_code` |
+
+### `GET /orders/{order_id}`
+
+The order, exactly as checkout returned it.
+
+**200** with the order.
+
+| Status | Code | When |
+|---|---|---|
+| 422 | `VALIDATION_ERROR` | `order_id` is not a UUID |
+| 404 | `ORDER_NOT_FOUND` | No order has this id. `details.order_id` |
+
 ## Concurrency
 
-Every change to a cart locks the cart's row first. Changes to one cart therefore run one at a time, and checkout will take the same lock. `tests/test_carts.py::test_concurrent_puts_of_one_new_item_all_succeed` sends ten PUTs of the same new product to one cart at once. All ten succeed and the cart has one line.
+Every change to a cart locks the cart's row first, and so does checkout. Changes to one cart therefore run one at a time, and an item edit cannot slip in while the cart is turning into an order. `tests/test_carts.py::test_concurrent_puts_of_one_new_item_all_succeed` sends ten PUTs of the same new product to one cart at once. All ten succeed and the cart has one line.
+
+Checkout then locks the cart's products in id order, then the coupon. The race tests in `tests/test_checkout.py` hold one of those locks, queue several checkouts behind it, and then let it go:
+
+| Test | Requests | Result |
+|---|---|---|
+| `test_concurrent_checkouts_never_oversell` | 5 carts want the last unit of a product | One 201, four 409 `INSUFFICIENT_STOCK`, stock 0 |
+| `test_concurrent_retries_of_one_cart_make_one_order` | 5 checkouts of one cart | One 201, four 200 with the same order, stock taken once |
+| `test_concurrent_checkouts_redeem_a_coupon_once` | 2 carts with one coupon | One 201, one 409 `COUPON_ALREADY_REDEEMED`. The other cart is still open and keeps its stock. |
 
 ## Try it
 
@@ -170,5 +249,11 @@ curl -s localhost:8000/products
 CART=$(curl -s -X POST localhost:8000/carts | python3 -c "import sys, json; print(json.load(sys.stdin)['id'])")
 curl -s -X PUT localhost:8000/carts/$CART/items/1 -H 'content-type: application/json' -d '{"quantity": 2}'
 curl -s -X PUT localhost:8000/carts/$CART/items/6 -H 'content-type: application/json' -d '{"quantity": 3}'   # 409 INSUFFICIENT_STOCK
+curl -s -X PUT localhost:8000/carts/$CART/items/6 -H 'content-type: application/json' -d '{"quantity": 2}'
 curl -s localhost:8000/carts/$CART
+curl -s -i -X POST localhost:8000/carts/$CART/checkout   # 201 with the order
+curl -s -i -X POST localhost:8000/carts/$CART/checkout   # 200, the same order: a retry is safe
+
+CART2=$(curl -s -X POST localhost:8000/carts | python3 -c "import sys, json; print(json.load(sys.stdin)['id'])")
+curl -s -X PUT localhost:8000/carts/$CART2/items/6 -H 'content-type: application/json' -d '{"quantity": 1}'   # 409: the hoodie is sold out
 ```

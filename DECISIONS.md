@@ -6,13 +6,13 @@ This file records the design decisions as they are made. Sections marked *to com
 
 | Invariant | Database backstop (done) | Service enforcement |
 |---|---|---|
-| Stock never goes below zero | `ck_products_stock_not_negative` | to come: product rows locked `FOR UPDATE` in id order |
-| A cart becomes at most one order, even on retry | `uq_orders_cart_id` | to come: cart row lock, then a status check |
-| A coupon is redeemed at most once, even under a race | `uq_orders_coupon_code` | to come: guarded `UPDATE ... WHERE redeemed_at IS NULL` |
+| Stock never goes below zero | `ck_products_stock_not_negative` | `app/services/checkout.py` (done): product rows locked `FOR UPDATE` in id order, stock checked under the lock |
+| A cart becomes at most one order, even on retry | `uq_orders_cart_id` | `app/services/checkout.py` (done): cart row lock, then a status check; a retry gets the existing order |
+| A coupon is redeemed at most once, even under a race | `uq_orders_coupon_code` | `app/services/checkout.py` (done): guarded `UPDATE ... WHERE redeemed_at IS NULL` |
 | A milestone gets at most one coupon | `uq_coupons_milestone_order_count` | to come: advisory lock around generation |
 | Order totals are exact and never negative | `ck_orders_total_matches`, `ck_orders_discount_range` | `app/domain/pricing.py` (done): integer cents, discount rounded down once |
-| Past orders ignore later product changes | `order_items` copies name and price; `ck_order_items_line_total_matches` | to come: checkout copies each line |
-| A failed checkout changes nothing | One transaction per checkout | to come |
+| Past orders ignore later product changes | `order_items` copies name and price; `ck_order_items_line_total_matches` | `app/services/checkout.py` (done): checkout copies each line |
+| A failed checkout changes nothing | One transaction per checkout | `app/services/checkout.py` (done): every write is in one `session.begin()`; any error rolls all of them back |
 | The report is read-only and reconciles | Totals add up by constraint | to come: one read-only transaction |
 | Invalid products or quantities never enter a cart | `ck_cart_items_quantity_positive`, foreign key to `products` | `app/services/carts.py` (done): quantity is a strict int above 0, the product must exist, and quantity is checked against stock |
 | A checked-out cart never changes | none | `app/services/carts.py` (done): the cart row is locked, then its status is checked |
@@ -97,6 +97,36 @@ This file records the design decisions as they are made. Sections marked *to com
 
 **Consequences:** A reviewer runs one more step, which `make setup` already includes. Two seed commands started at the same moment could both see an empty table. That is acceptable for a manual dev command.
 
+## Decision: No payment step; a committed checkout counts as paid
+
+**Context:** The brief needs no real payment integration. It says to treat a successful checkout as a successful payment, or to add a small fake if that helps the design, and to explain the choice.
+
+**Options considered:**
+1. No payment step. The checkout transaction commits, and that counts as the payment.
+2. A `PaymentGateway` interface with a fake that always succeeds, or fails on demand, called inside the checkout.
+3. A two-step flow: reserve stock and the coupon, call the payment provider, then confirm or release.
+
+**Choice:** Option 1.
+
+**Why:** A fake that always succeeds adds code and proves nothing. A fake that can fail would only show what the one transaction already guarantees: an error before commit rolls back the stock, the coupon and the order. `test_a_failure_after_the_coupon_is_redeemed_rolls_everything_back` shows exactly that, by failing after every write. A real provider cannot be called inside a database transaction, because the transaction would hold row locks for the whole network call, and a timeout would leave it unknown whether the customer paid. That calls for option 3. Option 3 needs reservations with an expiry and a recovery job, which is far more than the brief asks for.
+
+**Consequences:** An order means "placed and paid". Orders have no status column and no payment states. Adding real payments would mean option 3: orders start as `PENDING`, stock and the coupon are held until the payment is confirmed or the hold expires, and the provider's own idempotency key is the order id. This is listed under deferred work.
+
+## Decision: `INSUFFICIENT_STOCK` lists every short line
+
+**Context:** Adding an item checks one product. Checkout checks every line of the cart, and several lines can be short at once. The error model promises one `details` shape for each code.
+
+**Options considered:**
+1. Keep the flat shape `{product_id, requested, available}` and report only the first short line at checkout.
+2. A list on both routes: `details.items: [{product_id, requested, available}, ...]`.
+3. A separate code for checkout.
+
+**Choice:** Option 2. A cart change returns a list with one entry.
+
+**Why:** With option 1, a client fixes one line, tries again, and finds the next problem. Option 2 shows every problem in one response. A separate code (option 3) would split one meaning into two, and clients would handle both.
+
+**Consequences:** The cart-change error had a flat shape before checkout was built. It changed before anyone used it. For the same reason, `CART_ALREADY_CHECKED_OUT` carries `order_id` as well as `cart_id` on every route, so a client that finds a cart already used can fetch its order.
+
 ## Ambiguities and chosen semantics
 
 The brief leaves these open. Each rule below is the one the service implements. The flows are drawn in [docs/LLD.md](docs/LLD.md).
@@ -111,7 +141,7 @@ The brief leaves these open. Each rule below is the one the service implements. 
 
 **Checkout retries**
 
-- **The same cart is checked out again.** If the request has the same coupon as the order (or no coupon on both), it is a retry, and the response is `200` with the existing order. With a different coupon, it is a new request for a cart that is already used, so the response is `409 CART_ALREADY_CHECKED_OUT` with the existing order id.
+- **The same cart is checked out again.** If the request has the same coupon as the order (or no coupon on both), it is a retry, and the response is `200` with the existing order. With a different coupon, it is a new request for a cart that is already used, so the response is `409 CART_ALREADY_CHECKED_OUT` with the existing order id. A retry ignores `expected_subtotal_cents`, because the order already records what was charged and prices may have changed since.
 
 **Coupons**
 
@@ -129,7 +159,31 @@ The brief leaves these open. Each rule below is the one the service implements. 
 
 ## Transaction, concurrency and idempotency strategy
 
-*To come with the checkout service.*
+**One transaction per request.** Each service function wraps its work in one `with session.begin():`. A checkout reads the cart, checks stock, redeems the coupon, writes the order and its lines, takes the stock and closes the cart, all in that one transaction. Any error before commit rolls back every write, so a failed checkout cannot leave half an order, take stock, or use up a coupon.
+
+**Read committed, plus explicit row locks.** Postgres runs at its default isolation level. Every row that checkout decides on is locked first, so other transactions cannot change it between the check and the write. Serializable isolation would also be correct, but losers would fail with a serialization error and need a retry loop. With explicit locks, a loser waits and then gets a clear answer, such as `INSUFFICIENT_STOCK`.
+
+**Lock order: cart, then products by id, then the coupon.** Every transaction that takes more than one of these locks takes them in this order, so two transactions can never each hold a lock the other is waiting for.
+
+1. **Cart row** (`SELECT ... FOR UPDATE`). Item edits take it too. A retry or a second tab waits here, then sees `CHECKED_OUT`. An edit cannot change the items while checkout reads them.
+2. **Product rows**, `ORDER BY id FOR UPDATE`. Two carts that share products queue on the lowest id instead of deadlocking. The stock check and the decrement happen under the lock, so whoever locks first gets the last unit, and the next checkout reads the new stock.
+3. **Coupon row**, through `UPDATE coupons SET redeemed_at = now() WHERE code = ? AND redeemed_at IS NULL`. A second checkout with the same code waits on the row. When the first commits, Postgres checks the `WHERE` again on the new row, matches nothing, and the second gets `COUPON_ALREADY_REDEEMED`. If the first rolls back, the second gets the coupon.
+
+**Idempotency comes from the cart.** One cart becomes at most one order (`uq_orders_cart_id`). A retried checkout waits on the cart lock, sees the cart is already checked out, and gets the existing order with `200` instead of `201`. No stock is taken. A client therefore retries by sending the same request again, with no separate idempotency key (see "The cart is the idempotency key for checkout").
+
+**Constraints are the backstop.** If a lock were missing, the unique and check constraints would turn the bug into a failed request instead of bad data. Removing each lock from the code shows this:
+
+| Removed | What happens | Test that fails |
+|---|---|---|
+| `FOR UPDATE` on products | Five checkouts all read stock 1, and all five orders are placed: oversell | `test_concurrent_checkouts_never_oversell` |
+| `FOR UPDATE` on the cart | Retries all try to insert an order; `uq_orders_cart_id` refuses four of them with a 500 | `test_concurrent_retries_of_one_cart_make_one_order` |
+| `AND redeemed_at IS NULL` | Both checkouts redeem the coupon; `uq_orders_coupon_code` refuses the second with a 500 | `test_concurrent_checkouts_redeem_a_coupon_once` |
+
+The first row shows why the lock matters most for stock. The decrement is written as a read-then-write on a locked row, so without the lock the updates overwrite each other and `CHECK stock >= 0` never fires. The race tests were run against each of these broken versions and failed, so they test the locks and not the timing.
+
+**How the race tests force the overlap.** The test holds the contested lock on its own session, starts the requests in threads, and waits until Postgres reports that all of them are blocked on a lock. Then it commits to release them together. The requests really run at the same time on the server's thread pool, because the routes are sync `def` functions.
+
+**What a stale identity map would break.** SQLAlchemy keeps one object per row in a session. If checkout loaded `Product` objects before the locking `SELECT`, that `SELECT` would hand back the cached objects with the stock they had before the lock. Checkout therefore reads only product ids and quantities from `cart_items`, and the locking `SELECT` also uses `populate_existing` to refresh any row it finds.
 
 ## Money and rounding rules
 
