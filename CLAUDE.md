@@ -8,15 +8,18 @@ This repository is a take-home assignment: a checkout and rewards backend for an
 
 ## Commands
 
+All commands go through the `Makefile` (`make help` lists them). README.md documents setup for reviewers.
+
 ```bash
-uv sync                                               # install dependencies into .venv
-docker compose up -d db                               # start local Postgres 17
-cp .env.example .env                                  # local config (DATABASE_URL, n, x)
-uv run fastapi dev                                    # dev server on :8000 (entrypoint app.main:app)
-uv run pytest                                         # full test suite
-uv run pytest tests/test_health.py::test_health -q    # one test
-uv run ruff check . && uv run ruff format --check .   # lint and format check
+make setup                                        # uv sync, create .env, build + start Postgres in Docker
+make dev                                          # dev server on :8000 (entrypoint app.main:app)
+make test                                         # full test suite
+make test-one T=tests/test_health.py::test_health # one test
+make lint                                         # ruff check + format check
+make db-reset                                     # drop the volume, fresh Postgres (re-runs docker/db/init)
 ```
+
+Postgres runs from `docker/db/Dockerfile` (postgres:17) via `compose.yaml`. The init script creates `uniblox` (app) and `uniblox_test` (tests); URLs are in `.env.example`.
 
 ## What the grader looks for
 
