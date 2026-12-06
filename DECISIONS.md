@@ -10,7 +10,7 @@ This file records the design decisions as they are made. Sections marked *to com
 | A cart becomes at most one order, even on retry | `uq_orders_cart_id` | to come: cart row lock, then a status check |
 | A coupon is redeemed at most once, even under a race | `uq_orders_coupon_code` | to come: guarded `UPDATE ... WHERE redeemed_at IS NULL` |
 | A milestone gets at most one coupon | `uq_coupons_milestone_order_count` | to come: advisory lock around generation |
-| Order totals are exact and never negative | `ck_orders_total_matches`, `ck_orders_discount_range` | to come: integer-cents pricing module |
+| Order totals are exact and never negative | `ck_orders_total_matches`, `ck_orders_discount_range` | `app/domain/pricing.py` (done): integer cents, discount rounded down once |
 | Past orders ignore later product changes | `order_items` copies name and price; `ck_order_items_line_total_matches` | to come: checkout copies each line |
 | A failed checkout changes nothing | One transaction per checkout | to come |
 | The report is read-only and reconciles | Totals add up by constraint | to come: one read-only transaction |
@@ -130,7 +130,20 @@ The brief leaves these open. Each rule below is the one the service implements. 
 
 ## Money and rounding rules
 
-Integer cents (see above). The discount rounding rule comes with the pricing module.
+All money math is in [app/domain/pricing.py](app/domain/pricing.py): pure functions on integer cents, with no database and no floats.
+
+- **Amounts** are integer cents everywhere: database (`BIGINT`), Python (`int`) and API (`*_cents` fields).
+- **Line total** = `unit_price_cents * quantity`. This is exact, so no rounding.
+- **Subtotal** = the sum of the line totals. This is exact.
+- **Discount** = `subtotal_cents * percent // 100`. This is the only rounding in the system. It rounds down to a whole cent, once, on the whole order, not per line.
+- **Total** = `subtotal_cents - discount_cents`.
+- **Floats are refused.** Each function raises `TypeError` for a float (or a bool), so a float cannot get into a calculation unnoticed.
+
+Why round down: the customer never pays more than the exact discounted price, and the error is less than one cent. With `percent <= 100`, rounding down also keeps `discount <= subtotal`, so the total can never be negative. Discounting the whole order once, instead of each line, gives one rounding step and one number to explain on the order.
+
+Example: a $19.99 order with a 10% coupon. The exact discount is $1.999, so the customer gets $1.99 off and pays $18.00.
+
+`tests/test_pricing.py` compares the discount with exact rational math for every percent from 1 to 100, for subtotals from 0 to 1000 cents and some large values. It fails for rounding half-up, for rounding up, and for float math.
 
 ## Error model
 

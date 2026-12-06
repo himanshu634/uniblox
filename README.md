@@ -123,7 +123,7 @@ app/
   seed.py      sample products (make seed)
   api/         HTTP routers (to come)
   services/    business logic, one transaction per call (to come)
-  domain/      config.py (settings); pricing and errors to come
+  domain/      config.py (settings), pricing.py (money math); errors to come
 tests/         pytest suite
 migrations/    Alembic environment and migration files
 docker/db/     local Postgres image and init scripts
