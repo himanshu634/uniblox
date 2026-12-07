@@ -243,7 +243,10 @@ async def abandoned_checkout(base_url: str, cart_id: str) -> Result:
     load the reply is often already buffered when the timeout is checked.)"""
     url = httpx.URL(base_url)
     start = time.perf_counter()
-    _, writer = await asyncio.open_connection(url.host, url.port or 80)
+    try:
+        _, writer = await asyncio.open_connection(url.host, url.port or 80)
+    except OSError:  # refused, for example when the listen queue is full
+        return Result(None, "TRANSPORT_ABANDONED_CONNECT", None, time.perf_counter() - start)
     writer.write(
         f"POST /carts/{cart_id}/checkout HTTP/1.1\r\nHost: {url.host}\r\n"
         "Content-Length: 0\r\nConnection: close\r\n\r\n".encode()

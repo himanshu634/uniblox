@@ -40,14 +40,17 @@ The client retries a checkout once when no response arrives, as a real client sh
 
 ## The checks can fail
 
-Two guards in `app/services/checkout.py` were removed one at a time, and the load test was run against each broken version:
+Guards in `app/services/checkout.py` were removed and the load test was run against each broken version (one product with 20 units, 100 to 200 carts, 1 and 4 workers). Each change was reverted afterwards.
 
-| Removed | What the load test reported |
-|---|---|
-| `.with_for_update()` on the product rows | 1 `INTERNAL_ERROR` among 100 checkouts: `CHECK stock >= 0` refused the stale write. Availability check failed. |
-| `redeemed_at IS NULL` in the coupon update | 92 `INTERNAL_ERROR`s: `uq_orders_coupon_code` refused the second redemptions. Availability check failed. |
+| Broken version | What the load test reported | Exit |
+|---|---|---|
+| No product lock, and the stock written as a number worked out in Python (the first version of checkout, see "AI use" in DECISIONS.md) | 32 to 33 orders for 20 units. **Correctness broken:** "no more orders than units" and "stock never below 0" failed | 2 |
+| No coupon guard (`redeemed_at IS NULL` removed) | 99 to 199 `INTERNAL_ERROR`s. `uq_orders_coupon_code` refused every second redemption, so correctness held and availability failed | 1 |
+| No product lock, relative stock write kept | Caught in 2 of 7 runs, each with one `INTERNAL_ERROR` from `CHECK stock >= 0`. The other 5 runs passed. | 1 or 0 |
 
-In both cases a database constraint stopped the bad data, so the correctness checks still passed. The load test still caught the broken code. This matches the backstop table in [DECISIONS.md](../DECISIONS.md#transaction-concurrency-and-idempotency-strategy).
+The first row shows that the correctness checks catch an oversell when nothing in the database stops it. The second row shows the split between the two kinds of check: the constraint kept the data right, and the 500s still showed that the code was broken.
+
+The third row shows the limit of a load test. Without the lock, a stale read matters only at the last unit, when two checkouts read stock 1 at the same moment, and that window is narrow. Random timing hits it only sometimes. `test_concurrent_checkouts_never_oversell` forces that overlap every time, by holding the lock until every request is waiting. The load test adds to the race tests and does not replace them.
 
 ## Results
 
@@ -82,6 +85,6 @@ Checkouts of one product peaked at roughly 450 to 500 a second with 1, 8 and 12 
 ## What the runs showed besides the app
 
 - **Lost responses happen, and retries absorb them.** In the retries scenario, almost every order was placed by the abandoned copy: the server finished the checkout after the client had hung up. The other copies and the later retry got `200` with that same order.
-- **The listen queue on macOS is 128** (`kern.ipc.somaxconn`). With 1,500 connections opening at once against one worker, an early run got 126 `ConnectError`s before the client retried dropped checkouts. A deployment would raise the backlog or put a load balancer in front.
+- **The listen queue on macOS is 128** (`kern.ipc.somaxconn`). With 1,500 connections opening at once against one worker, one early run got 126 `ConnectError`s. The later runs with the same settings got none. The errors depend on timing and come from the operating system's accept queue, not from the app. A deployment would raise the backlog or put a load balancer in front.
 - **A short client timeout does not simulate a lost response.** The first version gave one copy a 5 ms httpx timeout. Under load it never fired, because the reply was already in the buffer when the timeout was checked. The raw socket that hangs up is deterministic.
 - **uvicorn closes a keep-alive connection after an unhandled 500.** The next request on that connection fails with a `ReadError`, so the script's setup calls retry once.
