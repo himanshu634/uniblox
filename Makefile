@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help setup install env db-up db-down db-reset db-logs db-shell migrate seed migration downgrade dev run test test-one lint format
+.PHONY: help setup install env db-up db-down db-reset db-logs db-shell migrate seed migration downgrade dev run test test-one load lint format
 
 help: ## List the available commands
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-10s\033[0m %s\n", $$1, $$2}'
@@ -54,6 +54,9 @@ test: ## Run the full test suite
 
 test-one: ## Run one test: make test-one T=tests/test_health.py::test_health
 	uv run pytest $(T) -q
+
+load: ## Load test a running server (make run first): make load ARGS="--carts 500"
+	uv run python scripts/load_test.py $(ARGS)
 
 lint: ## Check lint and formatting
 	uv run ruff check .
