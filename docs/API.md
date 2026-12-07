@@ -1,6 +1,6 @@
 # API
 
-Base URL: `http://localhost:8000` (`make dev`). Interactive OpenAPI docs: http://localhost:8000/docs. Each route there lists its error codes.
+Base URL: `http://localhost:8000` (`make dev`). Interactive OpenAPI docs: http://localhost:8000/docs. Each route there lists its error codes. To check the requirements against these endpoints in a browser, open http://localhost:8000/ui/ (see the README).
 
 All bodies are JSON. All money is integer cents (`1999` means $19.99). There is no authentication. Holding a cart id is what gives access to the cart. Endpoints under `/admin` are the administrator operations.
 
@@ -16,6 +16,7 @@ All bodies are JSON. All money is integer cents (`1999` means $19.99). There is 
 | [`POST /admin/coupons`](#post-admincoupons) | **Admin** | done |
 | [`GET /admin/coupons`](#get-admincoupons) | **Admin** | done |
 | [`GET /admin/report`](#get-adminreport) | **Admin** | done |
+| [`GET /admin/config`](#get-adminconfig) | **Admin** | done |
 | [`PATCH /admin/products/{product_id}`](#patch-adminproductsproduct_id) | **Admin** | done |
 
 ## Errors
@@ -323,6 +324,18 @@ A summary of every placed order and every coupon. It never changes anything, so 
 
 No error cases.
 
+### `GET /admin/config`
+
+The coupon rule's two settings, as the server read them from the environment. A client needs `n` to work out the milestones: the multiples of `n` up to `orders_placed`.
+
+**200**
+
+```json
+{"coupon_every_n": 5, "coupon_percent_x": 10}
+```
+
+No error cases.
+
 ### `PATCH /admin/products/{product_id}`
 
 Changes a product's price, its stock, or both.
@@ -386,4 +399,5 @@ curl -s -X PATCH localhost:8000/admin/products/6 -H 'content-type: application/j
 curl -s -X POST localhost:8000/admin/coupons -H 'content-type: application/json' -d '{"milestone_order_count": 5}'   # 409 until 5 orders are placed (n = 5)
 curl -s localhost:8000/admin/coupons
 curl -s localhost:8000/admin/report
+curl -s localhost:8000/admin/config
 ```

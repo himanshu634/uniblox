@@ -158,3 +158,12 @@ def test_concurrent_requests_for_one_milestone_make_one_coupon(
     assert sorted(r.status_code for r in responses) == [200, 200, 201]
     assert len({r.json()["code"] for r in responses}) == 1
     assert len(client.get("/admin/coupons").json()) == 1
+
+
+def test_config_shows_n_and_x(client, coupon_config):
+    coupon_config(every_n=3, percent_x=15)
+
+    response = client.get("/admin/config")
+
+    assert response.status_code == 200
+    assert response.json() == {"coupon_every_n": 3, "coupon_percent_x": 15}

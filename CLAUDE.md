@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Status
 
-This repository is a take-home assignment: a checkout and rewards backend for an ecommerce store. The full brief is in `assignment.md`. Read it before you make design decisions. The stack is FastAPI + Postgres 17 + SQLAlchemy 2.0 (psycopg3) + Alembic, managed with `uv`; the approved design is in `docs/LLD.md`, the endpoints in `docs/API.md`. All endpoints are built: products, carts, checkout, orders and admin (coupons, report, product changes). `DECISIONS.md` has every section the brief asks for; keep it current with each change.
+This repository is a take-home assignment: a checkout and rewards backend for an ecommerce store. The full brief is in `assignment.md`. Read it before you make design decisions. The stack is FastAPI + Postgres 17 + SQLAlchemy 2.0 (psycopg3) + Alembic, managed with `uv`; the approved design is in `docs/LLD.md`, the endpoints in `docs/API.md`. All endpoints are built: products, carts, checkout, orders and admin (coupons, report, product changes, config). `frontend/` is a plain HTML reviewer UI served at `/ui/` that runs each requirement as a check (`frontend/checks.js`); add a check there when a new rule is added. `DECISIONS.md` has every section the brief asks for; keep it current with each change.
 
 ## Commands
 
