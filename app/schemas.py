@@ -150,6 +150,15 @@ class CouponView(BaseModel):
     order_id: uuid.UUID | None
 
 
+class ConfigView(BaseModel):
+    """The coupon rule's settings, so a client can work out the milestones."""
+
+    # n: every nth placed order earns one coupon.
+    coupon_every_n: int
+    # x: the percent off of each new coupon.
+    coupon_percent_x: int
+
+
 class ProductSales(BaseModel):
     product_id: int
     # The product's name now. Each order keeps the name it was sold under.

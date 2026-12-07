@@ -10,6 +10,7 @@ from app.db import SessionDep
 from app.domain.config import Settings, get_settings
 from app.domain.errors import ErrorCode
 from app.schemas import (
+    ConfigView,
     CouponView,
     GenerateCouponRequest,
     PatchProductRequest,
@@ -55,6 +56,14 @@ def generate_coupon(
 def list_coupons(session: SessionDep) -> list[CouponView]:
     """Every coupon with its status and, once redeemed, the order that used it."""
     return coupons.list_coupons(session)
+
+
+@router.get("/config")
+def get_config(settings: SettingsDep) -> ConfigView:
+    """The coupon rule's n and x, as the server reads them from the environment."""
+    return ConfigView(
+        coupon_every_n=settings.coupon_every_n, coupon_percent_x=settings.coupon_percent_x
+    )
 
 
 @router.get("/report")
