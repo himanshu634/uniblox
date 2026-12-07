@@ -174,6 +174,22 @@ This file records the design decisions, written as each one was made. The design
 
 **Consequences:** The report is exact as of the moment its first query ran. An order that commits during the report shows up in the next one. `test_report_reads_one_snapshot_while_an_order_commits` commits a checkout between the report's first and second query. The report still adds up and does not count the new order; at read committed the same test fails. `test_report_transaction_refuses_writes` slips a write into the report and gets a 500 with nothing changed. The report reads every order each time, which is fine at this size; at scale it would read from a replica or from totals kept per day.
 
+## Decision: A reviewer UI that runs the brief's requirements as checks
+
+**Context:** The service has no UI. A reviewer checks it with curl or `/docs`, which takes about 19 calls and 7 ids copied by hand to see one coupon redeemed, and races need several terminals. The brief says a frontend earns little credit, so a UI is worth building only if it makes the graded part, correctness under retries and concurrency, easy to check.
+
+**Options considered:**
+1. A storefront with a live admin ledger beside it.
+2. A console like `/docs` that remembers ids.
+3. The brief's requirements as a list of checks, each with a Run button and its evidence.
+4. A separate app (React or Vite) calling the API.
+
+**Choice:** Option 3, as plain HTML and JavaScript in `frontend/`, served by the API at `/ui/`, plus a read-only `GET /admin/config` for `n` and `x`.
+
+**Why:** A reviewer marks against the brief, so the page is organised by the brief: one check per requirement, and each shows the requests sent, the responses, the numbers before and after, the pytest that proves the rule and the section here that explains it. Options 1 and 2 are organised around shopping or endpoints, so the reviewer still has to set up each case. Serving the files from the API keeps one origin: no CORS middleware, no build step, nothing to install. `n` was not in any response, and the page needs it to find the open milestones; the load test reads it from `.env` instead, which a browser cannot.
+
+**Consequences:** Checks write to the server's database (real carts, orders and coupons). They compare before and after, as the load test does, so earlier data does not matter, and `make db-reset` gives a fresh database. A race from the browser starts its requests together but cannot force them to overlap inside the server, so the page says a rule "held" and names the lock-holding test as the proof. The checks were run against a server with a deliberate bug (a retried checkout answering 201): the retry check failed, so the page can report a failure, not only passes.
+
 ## Ambiguities and chosen semantics
 
 The brief leaves these open. Each rule below is the one the service implements. The flows are drawn in [docs/LLD.md](docs/LLD.md).
@@ -274,7 +290,8 @@ Rejected: plain FastAPI `HTTPException(detail=...)`. Its 422 shape is different 
 **Implemented.** Every endpoint the brief asks for, plus a coupon list and an admin product change:
 
 - Products, carts (create, view, set an item, remove an item), checkout with an optional coupon and an optional expected subtotal, and order lookup.
-- Admin: coupon generation by milestone, coupon list, the summary report, and price and stock changes.
+- Admin: coupon generation by milestone, coupon list, the summary report, price and stock changes, and the coupon settings (`GET /admin/config`).
+- A reviewer UI at `/ui/` that runs each requirement of the brief as a check and shows the evidence (see "A reviewer UI").
 - One error shape with a stable code for every failure, listed in `docs/API.md`.
 - Tests against a real Postgres, including race tests for oversell, checkout retries, coupon redemption, coupon generation and restocks, a rollback test, a report snapshot test and order snapshot tests. Each race test was run once against a version with its lock removed, and failed.
 
@@ -318,6 +335,8 @@ That rule caught or prevented real mistakes:
 - **A test that tested itself.** A first draft of the "report cannot write" test set the read-only option itself and then checked that it was set, which never touched the report code. It was rewritten to slip a write into the real report and expect it to fail, and a run with the setting removed confirmed that the test catches it.
 - **A backstop that backed nothing up.** The first checkout wrote the new stock as a number worked out in Python (`1 - 1 = 0`), not as `stock - 1` as the LLD says. With the product lock that is correct, so every test passed, and the docs listed `CHECK stock >= 0` as the database backstop for oversell. A review that removed the lock found five orders for one unit with the stock at 0: the check could never fire. The write was made relative, a run without the lock now ends with one order and four refused requests, and a test fails if the write goes back.
 - **An error contract that would have broken.** The LLD had checkout list every short line in `INSUFFICIENT_STOCK`, but the cart endpoint already used a flat shape, and the error model promises one shape per code. The conflict was raised and decided before the checkout code: one list shape for both routes.
+
+- **A UI for the wrong user.** The first round of UI designs, drawn as mockups before any code, aimed at a shopper: a storefront, a request console, and a page of race scenarios. The redirect was that the user is the reviewer, who wants to check the submission against the brief. The second round was organised by the brief's requirements, and that one was built.
 
 Generated code was also checked by running it, not only by tests: the checkout and admin flows were run with curl against the dev server, and the report was checked by hand against the orders.
 

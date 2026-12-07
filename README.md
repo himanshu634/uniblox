@@ -2,7 +2,7 @@
 
 A backend for an ecommerce store. Customers create carts and check out, and every nth order makes a discount coupon available. The brief is in [assignment.md](assignment.md), and the draft design is in [docs/LLD.md](docs/LLD.md).
 
-**Status:** products and carts work, with one error format. Checkout, orders and the admin endpoints are next. See [docs/API.md](docs/API.md) for the endpoints.
+**Status:** every endpoint in the brief is built: products, carts, checkout, orders and the admin endpoints. See [docs/API.md](docs/API.md) for the endpoints, [DECISIONS.md](DECISIONS.md) for the design decisions, and http://localhost:8000/ui/ to check the requirements in a browser.
 
 ## Stack
 
@@ -29,9 +29,18 @@ make dev     # start the API on http://localhost:8000
 
 Then open:
 
+- http://localhost:8000/ui/ to check the submission in a browser (below)
 - http://localhost:8000/health, which returns `{"status": "ok"}`
 - http://localhost:8000/docs for the interactive OpenAPI docs
 - [docs/API.md](docs/API.md) for each endpoint's request, response and error codes, with `curl` examples
+
+## Check the submission in a browser
+
+http://localhost:8000/ui/ lists the requirements of [assignment.md](assignment.md) as 19 checks: oversell, checkout retries, coupon generation and redemption, money, order snapshots, error codes and the report. Press **Run** on one, or **Run all**. Each check sends real requests and shows them, with every status, error code and the numbers before and after. It also names the pytest that proves the same rule and the [DECISIONS.md](DECISIONS.md) section that explains it.
+
+- The page is plain HTML and JavaScript in `frontend/`, served by the API itself. There is nothing to install or build.
+- Checks place real orders and change stock in the database the server uses. Earlier data does not matter, because every check compares values before and after. Run `make db-reset` for a fresh database.
+- A race is sent from the browser as requests started at the same moment. The browser cannot force them to overlap inside the server, so a pass means the rule held on that run. The named test holds a lock to force the overlap.
 
 ## Commands
 
@@ -123,15 +132,12 @@ app/
   db.py        engine, session factory, per-request session dependency
   schemas.py   request and response bodies
   seed.py      sample products (make seed)
-  api/         HTTP routers: shop.py (products, carts)
-  services/    business logic, one transaction per call: catalog.py, carts.py
+  api/         HTTP routers: shop.py (products, carts, checkout, orders), admin.py
+  services/    business logic, one transaction per call
   domain/      config.py (settings), pricing.py (money math), errors.py (error codes)
+frontend/      reviewer UI served at /ui/: index.html, app.js (page), checks.js (the 19 checks), api.js
 tests/         pytest suite
 migrations/    Alembic environment and migration files
 docker/db/     local Postgres image and init scripts
 docs/          low-level design and diagrams
 ```
-
-## Still to come
-
-Checkout, orders and the admin endpoints (coupons, report, product changes), with their entries in [docs/API.md](docs/API.md). Design decisions are recorded in [DECISIONS.md](DECISIONS.md).
