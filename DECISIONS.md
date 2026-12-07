@@ -189,6 +189,22 @@ This file records the design decisions, written as each one was made. The design
 
 **Consequences:** The defaults stay at 5 + 10, which fits up to 6 workers. The README states the rule. A request that waits longer than SQLAlchemy's 30-second pool timeout still gets a 500. It should get a 503 with its own code, together with lock and statement timeouts (see "The next two hours").
 
+## Decision: A reviewer UI that runs the brief's requirements as checks
+
+**Context:** The service has no UI. A reviewer checks it with curl or `/docs`, which takes about 19 calls and 7 ids copied by hand to see one coupon redeemed, and races need several terminals. The brief says a frontend earns little credit, so a UI is worth building only if it makes the graded part, correctness under retries and concurrency, easy to check.
+
+**Options considered:**
+1. A storefront with a live admin ledger beside it.
+2. A console like `/docs` that remembers ids.
+3. The brief's requirements as a list of checks, each with a Run button and its evidence.
+4. A separate app (React or Vite) calling the API.
+
+**Choice:** Option 3, as plain HTML and JavaScript in `frontend/`, served by the API at `/ui/`, plus a read-only `GET /admin/config` for `n` and `x`.
+
+**Why:** A reviewer marks against the brief, so the page is organised by the brief: one check per requirement, and each shows the requests sent, the responses, the numbers before and after, the pytest that proves the rule and the section here that explains it. Options 1 and 2 are organised around shopping or endpoints, so the reviewer still has to set up each case. Serving the files from the API keeps one origin: no CORS middleware, no build step, nothing to install. `n` was not in any response, and the page needs it to find the open milestones; only the server's environment held it, which a browser cannot read.
+
+**Consequences:** Checks write to the server's database (real carts, orders and coupons). Each check compares the numbers before and after its own requests, so earlier data does not matter, and `make db-reset` gives a fresh database. A race from the browser starts its requests together but cannot force them to overlap inside the server, so the page says a rule "held" and names the lock-holding test as the proof. The checks were run against a server with a deliberate bug (a retried checkout answering 201): the retry check failed, so the page can report a failure, not only passes.
+
 ## Ambiguities and chosen semantics
 
 The brief leaves these open. Each rule below is the one the service implements. The flows are drawn in [docs/LLD.md](docs/LLD.md).
@@ -289,7 +305,8 @@ Rejected: plain FastAPI `HTTPException(detail=...)`. Its 422 shape is different 
 **Implemented.** Every endpoint the brief asks for, plus a coupon list and an admin product change:
 
 - Products, carts (create, view, set an item, remove an item), checkout with an optional coupon and an optional expected subtotal, and order lookup.
-- Admin: coupon generation by milestone, coupon list, the summary report, and price and stock changes.
+- Admin: coupon generation by milestone, coupon list, the summary report, price and stock changes, and the coupon settings (`GET /admin/config`).
+- A reviewer UI at `/ui/` that runs each requirement of the brief as a check and shows the evidence (see "A reviewer UI").
 - One error shape with a stable code for every failure, listed in `docs/API.md`.
 - Tests against a real Postgres, including race tests for oversell, checkout retries, coupon redemption, coupon generation and restocks, a rollback test, a report snapshot test and order snapshot tests. Each race test was run once against a version with its lock removed, and failed.
 - A load test (`make load`, [docs/LOAD_TEST.md](docs/LOAD_TEST.md)) that fires hundreds of checkouts, retries, lost responses, coupon redemptions and restocks at once at a running server with one or more workers, then checks every invariant through the API. Every invariant held in every run, up to 12 workers and 500 concurrent carts.
@@ -335,6 +352,8 @@ That rule caught or prevented real mistakes:
 - **A backstop that backed nothing up.** The first checkout wrote the new stock as a number worked out in Python (`1 - 1 = 0`), not as `stock - 1` as the LLD says. With the product lock that is correct, so every test passed, and the docs listed `CHECK stock >= 0` as the database backstop for oversell. A review that removed the lock found five orders for one unit with the stock at 0: the check could never fire. The write was made relative, a run without the lock now ends with one order and four refused requests, and a test fails if the write goes back.
 - **A load test that could not see what it was meant to test.** The first draft simulated a lost response with a 5 ms client timeout. Under load the timeout never fired, because the reply was already buffered when httpx checked the deadline, and the run reported "0 orders placed by an abandoned request". It was replaced with a raw socket that sends the checkout and hangs up. The same draft counted every refused request as a broken stock invariant. When 8 workers ran out of database connections, it reported wrong stock, though the stock was exactly right for the orders that succeeded. The checks were split into correctness (computed from what succeeded) and availability. That split is what showed the failures were a capacity limit and not a bug.
 - **An error contract that would have broken.** The LLD had checkout list every short line in `INSUFFICIENT_STOCK`, but the cart endpoint already used a flat shape, and the error model promises one shape per code. The conflict was raised and decided before the checkout code: one list shape for both routes.
+
+- **A UI for the wrong user.** The first round of UI designs, drawn as mockups before any code, was organised around shopping or endpoints: a storefront, a request console, and a page of race scenarios. The redirect was that the user is the reviewer, who wants to check the submission against the brief. The second round was organised by the brief's requirements, and that one was built.
 
 Generated code was also checked by running it, not only by tests: the checkout and admin flows were run with curl against the dev server, and the report was checked by hand against the orders.
 

@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Check the submission</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --paper: #f4f2ea; --surface: #fff; --ink: #0b0b0b; --ink-muted: #4a4a4a;
+    --signal: #ff3b00; --acid: #d4ff00; --good: #00733a; --bad: #c8001e; --link: #0038ff;
+    --display: "Archivo Black", "Arial Black", Arial, sans-serif;
+    --mono: "Space Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --paper: #0b0b0b; --surface: #171717; --ink: #f4f2ea; --ink-muted: #a3a3a3;
+            --signal: #ff5a1f; --good: #3ddc84; --bad: #ff5c5c; --link: #5c85ff; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 14px/22px var(--mono); }
+  a { color: var(--link); }
+  .page { max-width: 1280px; margin: 0 auto; padding: 24px 32px; display: flex; flex-direction: column; gap: 16px; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; border-bottom: 4px solid var(--ink); padding-bottom: 12px; }
+  h1 { margin: 0; flex-grow: 1; font: 34px/36px var(--display); letter-spacing: -.01em; }
+  h2 { margin: 0; font-size: 18px; line-height: 24px; text-transform: uppercase; }
+  p { margin: 0; }
+  .label { font-size: 12px; line-height: 16px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+  .small { font-size: 12px; line-height: 18px; }
+  .muted { color: var(--ink-muted); }
+  .box { background: var(--surface); border: 2px solid var(--ink); }
+  .pad { padding: 12px 16px; display: flex; flex-direction: column; gap: 6px; }
+  .btn { font: inherit; font-weight: 700; min-height: 44px; padding: 0 16px; border: 2px solid var(--ink); background: var(--surface); color: var(--ink); cursor: pointer; }
+  .btn.primary { background: var(--signal); color: #0b0b0b; box-shadow: 4px 4px 0 var(--ink); }
+  .btn:disabled { opacity: .5; cursor: wait; }
+  .btn:focus-visible, a:focus-visible, summary:focus-visible { outline: 3px solid var(--link); outline-offset: 2px; }
+  .note { font-size: 12px; line-height: 18px; display: flex; flex-wrap: wrap; gap: 4px 16px; }
+  .columns { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
+  nav { flex: 1 1 360px; min-width: 0; }
+  nav ul { list-style: none; margin: 0; padding: 0; }
+  .group { padding: 10px 12px 6px; border-top: 2px solid var(--ink); }
+  .group:first-child { border-top: 0; }
+  .req { display: grid; grid-template-columns: 64px 1fr; gap: 8px; padding: 6px 12px; border-top: 1px solid var(--ink); color: var(--ink); text-decoration: none; font-size: 12px; line-height: 18px; }
+  .req.on { background: var(--acid); color: #0b0b0b; font-weight: 700; }
+  .verdict { font-weight: 700; }
+  main { flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
+  .hero { padding: 16px; display: flex; flex-direction: column; gap: 12px; box-shadow: 4px 4px 0 var(--ink); }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .pill { font-size: 12px; font-weight: 700; letter-spacing: .08em; border: 2px solid currentColor; border-radius: 999px; padding: 2px 8px; }
+  .alert { padding: 12px 16px; border-color: var(--bad); }
+  .fact { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) 20px; gap: 12px; padding: 4px 0; border-top: 1px solid var(--ink); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+  .batch { padding: 8px 12px; border-top: 2px solid var(--ink); background: var(--acid); color: #0b0b0b; }
+  .request { display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 12px; padding: 8px 12px; border-top: 1px solid var(--ink); overflow-wrap: anywhere; }
+  .status { font-weight: 700; }
+  pre { margin: 4px 0 0; font: 12px/18px var(--mono); white-space: pre-wrap; max-height: 90px; overflow: auto; }
+  code { font-family: var(--mono); }
+  details.setup { border-top: 2px solid var(--ink); }
+  details.setup summary { padding: 8px 12px; cursor: pointer; }
+</style>
+</head>
+<body>
+<div class="page">
+  <header>
+    <h1>CHECK THE SUBMISSION</h1>
+    <span id="summary" style="font-weight:700"></span>
+    <button id="run-all" class="btn primary">Run all</button>
+  </header>
+  <div class="note">
+    <span id="rule" class="muted">Reading the coupon rule…</span>
+    <span class="muted">Each check sends real requests and places real orders in this server's database. <code>make db-reset</code> gives a fresh one.</span>
+    <span class="muted">Races are sent together from the browser, which cannot force them to overlap; the named test does.</span>
+    <button id="clear" class="btn" style="min-height:32px;padding:0 10px;font-size:12px">Clear results</button>
+  </div>
+  <div class="columns">
+    <nav class="box" aria-label="Requirements from assignment.md"><ul id="list"></ul></nav>
+    <main id="detail" aria-live="polite"></main>
+  </div>
+</div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
