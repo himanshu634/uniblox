@@ -16,6 +16,7 @@ make dev                                          # dev server on :8000 (entrypo
 make test                                         # full test suite (needs Postgres up)
 make test-one T=tests/test_health.py::test_health # one test
 make lint                                         # ruff check + format check
+make load ARGS="--carts 500"                      # load test a running server (make run); see docs/LOAD_TEST.md
 make migrate                                      # alembic upgrade head on the dev DB
 make seed                                         # sample products (app/seed.py), only if products is empty
 make migration M="what changed"                   # autogenerate from app/models.py; read the file before committing

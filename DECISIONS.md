@@ -174,6 +174,21 @@ This file records the design decisions, written as each one was made. The design
 
 **Consequences:** The report is exact as of the moment its first query ran. An order that commits during the report shows up in the next one. `test_report_reads_one_snapshot_while_an_order_commits` commits a checkout between the report's first and second query. The report still adds up and does not count the new order; at read committed the same test fails. `test_report_transaction_refuses_writes` slips a write into the report and gets a 500 with nothing changed. The report reads every order each time, which is fine at this size; at scale it would read from a replica or from totals kept per day.
 
+## Decision: Each worker gets a connection budget that fits under Postgres max_connections
+
+**Context:** The load test ([docs/LOAD_TEST.md](docs/LOAD_TEST.md)) ran 1, 4, 8 and 12 server workers against one Postgres with `max_connections = 100`. Every worker has its own SQLAlchemy pool, by default 5 connections plus 10 overflow. With 8 workers that is up to 120 connections, and with 12 up to 180. At 200 or more concurrent checkouts, Postgres refused the extra connections (`too many clients already`). Hundreds of requests got a 500, though no invariant broke.
+
+**Options considered:**
+1. Raise `max_connections`. Every Postgres connection is a process with its own memory, so this moves the limit without removing it.
+2. Make the pool per worker configurable, and keep `workers × (pool + overflow)` under `max_connections`.
+3. Put PgBouncer in front of Postgres, in transaction mode, so many app connections share a few server connections.
+
+**Choice:** Option 2, with option 3 as the production step.
+
+**Why:** Option 2 is two settings (`DB_POOL_SIZE`, `DB_MAX_OVERFLOW`) and one rule an operator can work out. When the pools fit, a request over the budget waits for a pooled connection instead of failing: 8 workers at 8 + 2 (80 connections) and 12 workers at 6 + 0 (72) answered every request at 500 concurrent carts. A checkout holds its connection for milliseconds, so a few connections serve many requests. Option 3 is what a real deployment needs, but it is another service to run, and option 2 is still needed behind it. Option 1 only hides the problem until the next worker is added.
+
+**Consequences:** The defaults stay at 5 + 10, which fits up to 6 workers. The README states the rule. A request that waits longer than SQLAlchemy's 30-second pool timeout still gets a 500. It should get a 503 with its own code, together with lock and statement timeouts (see "The next two hours").
+
 ## Decision: A reviewer UI that runs the brief's requirements as checks
 
 **Context:** The service has no UI. A reviewer checks it with curl or `/docs`, which takes about 19 calls and 7 ids copied by hand to see one coupon redeemed, and races need several terminals. The brief says a frontend earns little credit, so a UI is worth building only if it makes the graded part, correctness under retries and concurrency, easy to check.
@@ -294,6 +309,7 @@ Rejected: plain FastAPI `HTTPException(detail=...)`. Its 422 shape is different 
 - A reviewer UI at `/ui/` that runs each requirement of the brief as a check and shows the evidence (see "A reviewer UI").
 - One error shape with a stable code for every failure, listed in `docs/API.md`.
 - Tests against a real Postgres, including race tests for oversell, checkout retries, coupon redemption, coupon generation and restocks, a rollback test, a report snapshot test and order snapshot tests. Each race test was run once against a version with its lock removed, and failed.
+- A load test (`make load`, [docs/LOAD_TEST.md](docs/LOAD_TEST.md)) that fires hundreds of checkouts, retries, lost responses, coupon redemptions and restocks at once at a running server with one or more workers, then checks every invariant through the API. Every invariant held in every run, up to 12 workers and 500 concurrent carts.
 
 **Deferred on purpose.** Each of these is real work that the brief does not need, and each would add code that has to be explained:
 
@@ -306,7 +322,7 @@ Rejected: plain FastAPI `HTTPException(detail=...)`. Its 422 shape is different 
 | Order cancellation and refunds | No such operation in the brief, so the order count only rises | A rule for what a cancellation does to milestones, stock and a used coupon |
 | A list of open milestones | The admin can work them out from the report and the coupon list | An `open_milestones` field in the report, or `GET /admin/milestones` |
 | Listing orders, and paging the coupon list | Not required; the lists are small here | `GET /orders` with a cursor, and a cursor on `GET /admin/coupons` |
-| Timeouts on lock waits in the app | Requests wait on locks held for milliseconds; the tests set `lock_timeout` | `lock_timeout` and `statement_timeout` on the app engine, with a 503 code for a timeout |
+| Timeouts on lock waits and pool waits in the app | Requests wait on locks held for milliseconds; the tests set `lock_timeout`; the load test answered every request once the pools fit | `lock_timeout` and `statement_timeout` on the app engine, and a 503 code for a lock, statement or pool timeout |
 | CI | Runs locally with `make test` | A GitHub Actions job with a Postgres service |
 
 ## Multiple instances and production scale
@@ -315,7 +331,7 @@ Rejected: plain FastAPI `HTTPException(detail=...)`. Its 422 shape is different 
 
 **What changes with production load:**
 
-- **Connections.** Each instance holds a pool, and every waiting request holds a connection. Put a pooler (PgBouncer, transaction mode) in front of Postgres. Transaction mode is safe here because the code uses only transaction-scoped locks (`FOR UPDATE`, `pg_advisory_xact_lock`), never session-level ones.
+- **Connections.** Each instance holds a pool, and every waiting request holds a connection. The load test hit this first: 8 workers with default pools opened more connections than Postgres allows, and requests failed with 500s (see "Each worker gets a connection budget"). Size the pools so that all instances together stay under `max_connections`, and put a pooler (PgBouncer, transaction mode) in front of Postgres. Transaction mode is safe here because the code uses only transaction-scoped locks (`FOR UPDATE`, `pg_advisory_xact_lock`), never session-level ones.
 - **Timeouts.** Set `lock_timeout` and `statement_timeout` on the app engine, so a stuck transaction makes a request fail fast with a clear code instead of tying up workers.
 - **Hot products.** Every checkout of one product waits on that product's row. That is what makes the last unit safe, and because the transaction is short, one row can serve many checkouts a second. A flash sale on one item would need more: shorter transactions, a reservation step that takes stock with one guarded `UPDATE` and fails fast, or stock split across several rows.
 - **The report.** It reads every order. At scale it would run on a read replica (a repeatable read snapshot works there too) or read totals kept per day and per product, written by checkout or by a job.
@@ -334,6 +350,7 @@ That rule caught or prevented real mistakes:
 - **An approved rule that was wrong.** The approved LLD mapped a unique violation on a milestone to `409 NO_ELIGIBLE_MILESTONE` (a code since removed). When the generation code was planned, this turned out to give a false answer when another milestone is open. It was changed to a 500 backstop, and the LLD diagram was updated.
 - **A test that tested itself.** A first draft of the "report cannot write" test set the read-only option itself and then checked that it was set, which never touched the report code. It was rewritten to slip a write into the real report and expect it to fail, and a run with the setting removed confirmed that the test catches it.
 - **A backstop that backed nothing up.** The first checkout wrote the new stock as a number worked out in Python (`1 - 1 = 0`), not as `stock - 1` as the LLD says. With the product lock that is correct, so every test passed, and the docs listed `CHECK stock >= 0` as the database backstop for oversell. A review that removed the lock found five orders for one unit with the stock at 0: the check could never fire. The write was made relative, a run without the lock now ends with one order and four refused requests, and a test fails if the write goes back.
+- **A load test that could not see what it was meant to test.** The first draft simulated a lost response with a 5 ms client timeout. Under load the timeout never fired, because the reply was already buffered when httpx checked the deadline, and the run reported "0 orders placed by an abandoned request". It was replaced with a raw socket that sends the checkout and hangs up. The same draft counted every refused request as a broken stock invariant. When 8 workers ran out of database connections, it reported wrong stock, though the stock was exactly right for the orders that succeeded. The checks were split into correctness (computed from what succeeded) and availability. That split is what showed the failures were a capacity limit and not a bug.
 - **An error contract that would have broken.** The LLD had checkout list every short line in `INSUFFICIENT_STOCK`, but the cart endpoint already used a flat shape, and the error model promises one shape per code. The conflict was raised and decided before the checkout code: one list shape for both routes.
 
 - **A UI for the wrong user.** The first round of UI designs, drawn as mockups before any code, was organised around shopping or endpoints: a storefront, a request console, and a page of race scenarios. The redirect was that the user is the reviewer, who wants to check the submission against the brief. The second round was organised by the brief's requirements, and that one was built.
@@ -345,7 +362,7 @@ Generated code was also checked by running it, not only by tests: the checkout a
 What to examine first, in order:
 
 1. **Finding the open milestones.** The admin now has to work out which milestone to ask for. Check how awkward that is in practice, and add `open_milestones` to the report if it is.
-2. **Lock and statement timeouts on the app engine.** Add them, give a timeout its own error code, and test that a request waiting on a held lock fails cleanly instead of hanging.
-3. **A load run outside the test suite.** Fire a few hundred concurrent checkouts at one limited product from a script, with retries, and check stock, orders and the report afterwards. The race tests prove each lock; a load run would show connection pool limits and timing under real contention.
+2. **Lock, statement and pool timeouts.** Set `lock_timeout` and `statement_timeout` on the app engine, and give a timeout (including a request that waits too long for a pooled connection) a `503` with its own code instead of a `500`. Test that a request waiting on a held lock fails cleanly instead of hanging.
+3. **PgBouncer in the load test.** Add PgBouncer in transaction mode to `compose.yaml`, then rerun the load test with more workers than direct connections allow. This confirms that the transaction-scoped locks work through the pooler.
 4. **CI.** A GitHub Actions job that starts Postgres and runs `make lint` and `make test`, so the race tests run on every change.
 5. **Order cancellation semantics.** Not built, but it is the first business rule a reviewer is likely to ask to change. Write down what a cancellation does to stock, to a redeemed coupon, and to milestones that were already rewarded.
