@@ -2,7 +2,7 @@
 
 A backend for an ecommerce store. Customers create carts and check out, and every nth order makes a discount coupon available. The brief is in [assignment.md](assignment.md), and the draft design is in [docs/LLD.md](docs/LLD.md).
 
-**Status:** products and carts work, with one error format. Checkout, orders and the admin endpoints are next. See [docs/API.md](docs/API.md) for the endpoints.
+**Status:** every endpoint is built: products, carts, checkout, orders, and the admin endpoints (coupons, report, product changes). See [docs/API.md](docs/API.md) for the endpoints, [DECISIONS.md](DECISIONS.md) for the design decisions, and [docs/LOAD_TEST.md](docs/LOAD_TEST.md) for the load test results.
 
 ## Stack
 
@@ -55,6 +55,7 @@ Run `make` (or `make help`) to list them.
 | `make run` | Run the API without reload |
 | `make test` | Run the full test suite |
 | `make test-one T=<path>::<name>` | Run one test, for example `make test-one T=tests/test_health.py::test_health` |
+| `make load ARGS="--carts 500"` | Load test a running server (`make run` first). See [Load test](#load-test). |
 | `make lint` | Check lint and formatting |
 | `make format` | Fix lint issues and format the code |
 
@@ -109,6 +110,10 @@ Settings are read from `.env`. [.env.example](.env.example) has the defaults.
 | `TEST_DATABASE_URL` | local `uniblox_test` database | Database for the tests |
 | `COUPON_EVERY_N` | `5` | A coupon becomes available after every nth placed order (`n`) |
 | `COUPON_PERCENT_X` | `10` | Percent off for each generated coupon (`x`) |
+| `DB_POOL_SIZE` | `5` | Database connections each server process keeps open |
+| `DB_MAX_OVERFLOW` | `10` | Extra connections each process may open under load |
+
+With several workers (`fastapi run --workers N`), keep `N × (DB_POOL_SIZE + DB_MAX_OVERFLOW)` below Postgres `max_connections` (100 here), with room for psql and migrations. Past that, Postgres refuses connections and requests fail with 500.
 
 ## Tests
 
@@ -123,15 +128,23 @@ app/
   db.py        engine, session factory, per-request session dependency
   schemas.py   request and response bodies
   seed.py      sample products (make seed)
-  api/         HTTP routers: shop.py (products, carts)
-  services/    business logic, one transaction per call: catalog.py, carts.py
+  api/         HTTP routers: shop.py (products, carts, checkout, orders), admin.py
+  services/    business logic, one transaction per call: catalog, carts, checkout, orders, coupons, reports
   domain/      config.py (settings), pricing.py (money math), errors.py (error codes)
 tests/         pytest suite
+scripts/       load_test.py (make load)
 migrations/    Alembic environment and migration files
 docker/db/     local Postgres image and init scripts
-docs/          low-level design and diagrams
+docs/          low-level design, API reference, load test results
 ```
 
-## Still to come
+## Load test
 
-Checkout, orders and the admin endpoints (coupons, report, product changes), with their entries in [docs/API.md](docs/API.md). Design decisions are recorded in [DECISIONS.md](DECISIONS.md).
+The race tests prove each lock on its own. [scripts/load_test.py](scripts/load_test.py) sends hundreds of checkouts, retries, lost responses, coupon redemptions and restocks at once to a running server. Then it checks every invariant through the API.
+
+```bash
+make run                        # or: uv run fastapi run --workers 4
+make load ARGS="--carts 500"    # in a second terminal
+```
+
+It writes orders and stock changes to the dev database, so run `make db-reset` afterwards. [docs/LOAD_TEST.md](docs/LOAD_TEST.md) has the scenarios, the options and the results.
