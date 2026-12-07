@@ -1,10 +1,12 @@
 from http import HTTPStatus
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api import admin, shop
@@ -13,6 +15,11 @@ from app.domain.errors import HTTP_STATUS, DomainError, ErrorCode
 app = FastAPI(title="Uniblox checkout and rewards service")
 app.include_router(shop.router)
 app.include_router(admin.router)
+
+# The reviewer UI: plain HTML and JavaScript in frontend/, served from the same origin as
+# the API, so it needs no CORS setup and no build step. Open http://localhost:8000/ui/.
+FRONTEND = Path(__file__).resolve().parent.parent / "frontend"
+app.mount("/ui", StaticFiles(directory=FRONTEND, html=True), name="ui")
 
 
 @app.get("/health", tags=["ops"])
