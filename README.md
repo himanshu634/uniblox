@@ -2,7 +2,7 @@
 
 A backend for an ecommerce store. Customers create carts and check out, and every nth order makes a discount coupon available. The brief is in [assignment.md](assignment.md), and the draft design is in [docs/LLD.md](docs/LLD.md).
 
-**Status:** every endpoint is built: products, carts, checkout, orders, and the admin endpoints (coupons, report, product changes, config). See [docs/API.md](docs/API.md) for the endpoints, [DECISIONS.md](DECISIONS.md) for the design decisions, [docs/LOAD_TEST.md](docs/LOAD_TEST.md) for the load test results, and http://localhost:8000/ui/ to check the requirements in a browser.
+**Status:** every endpoint is built: products, carts, checkout, orders, and the admin endpoints (coupons, report, product changes, config). See [docs/API.md](docs/API.md) for the endpoints, [DECISIONS.md](DECISIONS.md) for the design decisions, [docs/SYSTEM_DESIGN.md](docs/SYSTEM_DESIGN.md) for the concepts behind them, [docs/LOAD_TEST.md](docs/LOAD_TEST.md) for the load test results, and http://localhost:8000/ui/ to check the requirements in a browser.
 
 ## Stack
 
