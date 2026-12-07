@@ -147,8 +147,15 @@ def _place_order(
     )
     session.add(order)
     for product in products:
-        # Safe as a read-then-write: the row is locked, so no other checkout can change it.
-        product.stock -= quantities[product.id]
+        # Relative (stock = stock - quantity), never a number worked out from the stock read
+        # above. The row lock already makes the read current; if a lock were ever lost, this
+        # write would take the stock below zero and CHECK stock >= 0 would refuse it, instead
+        # of quietly writing 0 and overselling.
+        session.execute(
+            update(Product)
+            .where(Product.id == product.id)
+            .values(stock=Product.stock - quantities[product.id])
+        )
     cart.status = CartStatus.CHECKED_OUT
     session.flush()
     return order

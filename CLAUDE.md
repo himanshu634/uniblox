@@ -31,6 +31,7 @@ Postgres runs from `docker/db/Dockerfile` (postgres:17) via `compose.yaml`. The 
 - Failures: raise `DomainError(ErrorCode.X, message, details)`. Add new codes to `ErrorCode` and `HTTP_STATUS` in `app/domain/errors.py` (404 unknown id, 422 invalid input, 409 conflict with current state), and to the error table in `docs/API.md`. `app/main.py` turns every error into `{"error": {"code", "message", "details"}}`.
 - Locks, always in this order: cart row (`FOR UPDATE`), then product rows by id, then the coupon. Cart item edits take the cart lock.
 - Money: only through `app/domain/pricing.py` (integer cents).
+- Stock changes are relative SQL (`SET stock = stock - :quantity`, `stock + :change`), never a number worked out in Python, so `CHECK stock >= 0` still refuses an oversell if a lock is ever missed.
 - Race tests: hold the contested lock on the `db` session, start the requests in threads (one `TestClient(app, raise_server_exceptions=False)` each), call `wait_until_blocked(n)`, then `db.commit()` to release. Check that the test fails with the lock removed; a race test that passes either way proves nothing.
 
 ## Schema rules

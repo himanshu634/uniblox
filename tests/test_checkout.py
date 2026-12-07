@@ -1,8 +1,12 @@
+import uuid
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.domain.pricing import order_totals
 from app.main import app
 from app.models import Cart, CartStatus, Coupon, Order, Product
 from app.services import checkout as checkout_service
@@ -325,6 +329,33 @@ def test_a_failure_after_the_coupon_is_redeemed_rolls_everything_back(
     # The coupon is still usable.
     monkeypatch.undo()
     assert client.post(f"/carts/{cart_id}/checkout", json={"coupon_code": code}).status_code == 201
+
+
+def test_stock_write_is_relative_so_a_stale_read_cannot_oversell(client, db, engine, make_product):
+    """The database backstop under the product lock, tested without the lock.
+
+    A checkout reads stock 1 with no lock, another sale takes that unit and commits, then
+    the checkout writes its order. A relative write (stock - 1) gives -1, which
+    CHECK stock >= 0 refuses. An absolute write of the number read earlier (1 - 1 = 0) would
+    be accepted, and the last unit would be sold twice.
+    """
+    product = make_product(stock=1)
+    product_id = product.id
+    cart_id = uuid.UUID(new_cart(client, (product, 1)))
+
+    with Session(engine) as checkout_session:
+        stale = checkout_session.get(Product, product_id)  # Reads stock 1, with no lock.
+        cart = checkout_session.get(Cart, cart_id)
+        db.execute(update(Product).where(Product.id == product_id).values(stock=0))
+        db.commit()  # Another sale took the last unit.
+
+        with pytest.raises(IntegrityError, match="ck_products_stock_not_negative"):
+            checkout_service._place_order(
+                checkout_session, cart, [stale], {product_id: 1}, None, order_totals([1000])
+            )
+
+    assert stock(db, product) == 0
+    assert order_count(db) == 0
 
 
 # --- Races --------------------------------------------------------------------------------

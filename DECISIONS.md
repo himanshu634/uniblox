@@ -6,7 +6,7 @@ This file records the design decisions, written as each one was made. The design
 
 | Invariant | Database backstop (done) | Service enforcement |
 |---|---|---|
-| Stock never goes below zero | `ck_products_stock_not_negative` | `app/services/checkout.py` (done): product rows locked `FOR UPDATE` in id order, stock checked under the lock |
+| No oversell: stock never goes below zero | `ck_products_stock_not_negative`, which also refuses an oversell because the decrement is relative (`stock = stock - quantity`) | `app/services/checkout.py` (done): product rows locked `FOR UPDATE` in id order, stock checked under the lock |
 | A cart becomes at most one order, even on retry | `uq_orders_cart_id` | `app/services/checkout.py` (done): cart row lock, then a status check; a retry gets the existing order |
 | A coupon is redeemed at most once, even under a race | `uq_orders_coupon_code` | `app/services/checkout.py` (done): guarded `UPDATE ... WHERE redeemed_at IS NULL` |
 | A milestone gets at most one coupon | `uq_coupons_milestone_order_count` | `app/services/coupons.py` (done): advisory lock around generation; a request for a milestone that has its coupon returns it |
@@ -227,11 +227,11 @@ The brief leaves these open. Each rule below is the one the service implements. 
 
 | Removed | What happens | Test that fails |
 |---|---|---|
-| `FOR UPDATE` on products | Five checkouts all read stock 1, and all five orders are placed: oversell | `test_concurrent_checkouts_never_oversell` |
+| `FOR UPDATE` on products | Five checkouts all read stock 1 and pass the stock check. The relative decrement takes the stock to -1 for four of them, `CHECK stock >= 0` refuses those with a 500, and one order is placed: no oversell | `test_concurrent_checkouts_never_oversell` |
 | `FOR UPDATE` on the cart | Retries all try to insert an order; `uq_orders_cart_id` refuses four of them with a 500 | `test_concurrent_retries_of_one_cart_make_one_order` |
 | `AND redeemed_at IS NULL` | Both checkouts redeem the coupon; `uq_orders_coupon_code` refuses the second with a 500 | `test_concurrent_checkouts_redeem_a_coupon_once` |
 
-The first row shows why the lock matters most for stock. The decrement is written as a read-then-write on a locked row, so without the lock the updates overwrite each other and `CHECK stock >= 0` never fires. The race tests were run against each of these broken versions and failed, so they test the locks and not the timing.
+The decrement is relative (`UPDATE products SET stock = stock - quantity`), as the LLD specifies, never a number worked out from the stock read earlier. The first version of checkout wrote the worked-out number. With the lock that is correct, but without it the five writes overwrote each other, `CHECK stock >= 0` never fired, and all five orders were placed for one unit. With the relative write, every row in this table ends in refused requests instead of bad data. `test_stock_write_is_relative_so_a_stale_read_cannot_oversell` fails if the write goes back to a worked-out number. The race tests were run against each of these broken versions and failed, so they test the locks and not the timing.
 
 **How the race tests force the overlap.** The test holds the contested lock on its own session, starts the requests in threads, and waits until Postgres reports that all of them are blocked on a lock. Then it commits to release them together. The requests really run at the same time on the server's thread pool, because the routes are sync `def` functions.
 
@@ -316,6 +316,7 @@ That rule caught or prevented real mistakes:
 - **A generation endpoint that was not safe to retry.** The first coupon generation design, drafted with AI and approved, let the server pick the oldest open milestone. While listing the deferred work, it turned out that a retry after a lost response would make a second coupon, for the next milestone. The design was changed so the admin names the milestone, which works as the request's key (see "The admin names the milestone").
 - **An approved rule that was wrong.** The approved LLD mapped a unique violation on a milestone to `409 NO_ELIGIBLE_MILESTONE` (a code since removed). When the generation code was planned, this turned out to give a false answer when another milestone is open. It was changed to a 500 backstop, and the LLD diagram was updated.
 - **A test that tested itself.** A first draft of the "report cannot write" test set the read-only option itself and then checked that it was set, which never touched the report code. It was rewritten to slip a write into the real report and expect it to fail, and a run with the setting removed confirmed that the test catches it.
+- **A backstop that backed nothing up.** The first checkout wrote the new stock as a number worked out in Python (`1 - 1 = 0`), not as `stock - 1` as the LLD says. With the product lock that is correct, so every test passed, and the docs listed `CHECK stock >= 0` as the database backstop for oversell. A review that removed the lock found five orders for one unit with the stock at 0: the check could never fire. The write was made relative, a run without the lock now ends with one order and four refused requests, and a test fails if the write goes back.
 - **An error contract that would have broken.** The LLD had checkout list every short line in `INSUFFICIENT_STOCK`, but the cart endpoint already used a flat shape, and the error model promises one shape per code. The conflict was raised and decided before the checkout code: one list shape for both routes.
 
 Generated code was also checked by running it, not only by tests: the checkout and admin flows were run with curl against the dev server, and the report was checked by hand against the orders.
