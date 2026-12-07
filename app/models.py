@@ -1,4 +1,4 @@
-"""Database tables. See docs/LLD.md section 3.
+"""Database tables.
 
 All money is integer cents in BIGINT columns. The CHECK and UNIQUE constraints here are the
 database backstop for the invariants that the service code enforces first.

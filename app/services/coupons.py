@@ -1,4 +1,4 @@
-"""Coupon generation and listing. See docs/LLD.md section 5.
+"""Coupon generation and listing.
 
 Every nth placed order earns one coupon. The administrator names the milestone (n, 2n,
 3n ...) to reward. The milestone is the key of the request: asking again for a milestone

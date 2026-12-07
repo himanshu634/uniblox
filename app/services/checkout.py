@@ -1,4 +1,4 @@
-"""Checkout: turn an open cart into an order. See docs/LLD.md section 4.
+"""Checkout: turn an open cart into an order.
 
 Everything happens in one transaction, which takes three locks, always in this order:
 

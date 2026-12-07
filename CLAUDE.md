@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Status
 
-This repository is a take-home assignment: a checkout and rewards backend for an ecommerce store. The full brief is in `assignment.md`. Read it before you make design decisions. The stack is FastAPI + Postgres 17 + SQLAlchemy 2.0 (psycopg3) + Alembic, managed with `uv`; the approved design is in `docs/LLD.md`, the endpoints in `docs/API.md`. All endpoints are built: products, carts, checkout, orders and admin (coupons, report, product changes, config). `frontend/` is a plain HTML reviewer UI served at `/ui/` that runs each requirement as a check (`frontend/checks.js`); add a check there when a new rule is added. `DECISIONS.md` has every section the brief asks for; keep it current with each change.
+This repository is a take-home assignment: a checkout and rewards backend for an ecommerce store. The full brief is in `assignment.md`. Read it before you make design decisions. The stack is FastAPI + Postgres 17 + SQLAlchemy 2.0 (psycopg3) + Alembic, managed with `uv`; the endpoints are documented by the OpenAPI page at `/docs`. All endpoints are built: products, carts, checkout, orders and admin (coupons, report, product changes, config). `frontend/` is a plain HTML reviewer UI served at `/ui/` that runs each requirement as a check (`frontend/checks.js`); add a check there when a new rule is added. `DECISIONS.md` has every section the brief asks for; keep it current with each change.
 
 ## Commands
 
@@ -16,7 +16,7 @@ make dev                                          # dev server on :8000 (entrypo
 make test                                         # full test suite (needs Postgres up)
 make test-one T=tests/test_health.py::test_health # one test
 make lint                                         # ruff check + format check
-make load ARGS="--carts 500"                      # load test a running server (make run); see docs/LOAD_TEST.md
+make load ARGS="--carts 500"                      # load test a running server (make run); scripts/load_test.py
 make migrate                                      # alembic upgrade head on the dev DB
 make seed                                         # sample products (app/seed.py), only if products is empty
 make migration M="what changed"                   # autogenerate from app/models.py; read the file before committing
@@ -29,7 +29,7 @@ Postgres runs from `docker/db/Dockerfile` (postgres:17) via `compose.yaml`. The 
 
 - `app/api/*.py` routers only translate HTTP: one service call per request, sync `def` routes (they run on the thread pool, so requests really overlap). Declare each route's error codes with `responses=error_responses(...)` from `app/schemas.py`.
 - `app/services/*.py` take a `Session` argument and wrap their work in one `with session.begin():`. Build the response model inside that block. Never import `SessionLocal` in a service: the tests route traffic to `uniblox_test` by overriding `get_session`.
-- Failures: raise `DomainError(ErrorCode.X, message, details)`. Add new codes to `ErrorCode` and `HTTP_STATUS` in `app/domain/errors.py` (404 unknown id, 422 invalid input, 409 conflict with current state), and to the error table in `docs/API.md`. `app/main.py` turns every error into `{"error": {"code", "message", "details"}}`.
+- Failures: raise `DomainError(ErrorCode.X, message, details)`. Add new codes to `ErrorCode` and `HTTP_STATUS` in `app/domain/errors.py` (404 unknown id, 422 invalid input, 409 conflict with current state). `app/main.py` turns every error into `{"error": {"code", "message", "details"}}`.
 - Locks, always in this order: cart row (`FOR UPDATE`), then product rows by id, then the coupon. Cart item edits take the cart lock.
 - Money: only through `app/domain/pricing.py` (integer cents).
 - Stock changes are relative SQL (`SET stock = stock - :quantity`, `stock + :change`), never a number worked out in Python, so `CHECK stock >= 0` still refuses an oversell if a lock is ever missed.

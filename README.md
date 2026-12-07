@@ -36,7 +36,6 @@ make lint
 
 ## More
 
-- [docs/API.md](docs/API.md): every endpoint, status codes and error codes
+- http://localhost:8000/docs: every endpoint, status codes and error codes (OpenAPI)
 - [DECISIONS.md](DECISIONS.md): design decisions, concurrency and idempotency, deferred work
-- [docs/SYSTEM_DESIGN.md](docs/SYSTEM_DESIGN.md), [docs/LOAD_TEST.md](docs/LOAD_TEST.md): concepts and load test results
 - `make help` lists all commands. Settings (`COUPON_EVERY_N`, `COUPON_PERCENT_X`, database pool) are in `.env`. With `--workers N`, keep `N × (DB_POOL_SIZE + DB_MAX_OVERFLOW)` below Postgres `max_connections` (100).
