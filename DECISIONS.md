@@ -1,6 +1,6 @@
 # Decisions
 
-This file records the design decisions, written as each one was made. The design with diagrams is in [docs/LLD.md](docs/LLD.md), and every endpoint is documented in [docs/API.md](docs/API.md).
+This file records the design decisions, written as each one was made. Every endpoint, with its request and response models and its error codes, is documented in the OpenAPI page the server serves at `/docs`.
 
 ## Invariants
 
@@ -176,7 +176,7 @@ This file records the design decisions, written as each one was made. The design
 
 ## Decision: Each worker gets a connection budget that fits under Postgres max_connections
 
-**Context:** The load test ([docs/LOAD_TEST.md](docs/LOAD_TEST.md)) ran 1, 4, 8 and 12 server workers against one Postgres with `max_connections = 100`. Every worker has its own SQLAlchemy pool, by default 5 connections plus 10 overflow. With 8 workers that is up to 120 connections, and with 12 up to 180. At 200 or more concurrent checkouts, Postgres refused the extra connections (`too many clients already`). Hundreds of requests got a 500, though no invariant broke.
+**Context:** The load test (`make load`, `scripts/load_test.py`) ran 1, 4, 8 and 12 server workers against one Postgres with `max_connections = 100`. Every worker has its own SQLAlchemy pool, by default 5 connections plus 10 overflow. With 8 workers that is up to 120 connections, and with 12 up to 180. At 200 or more concurrent checkouts, Postgres refused the extra connections (`too many clients already`). Hundreds of requests got a 500, though no invariant broke.
 
 **Options considered:**
 1. Raise `max_connections`. Every Postgres connection is a process with its own memory, so this moves the limit without removing it.
@@ -207,7 +207,7 @@ This file records the design decisions, written as each one was made. The design
 
 ## Ambiguities and chosen semantics
 
-The brief leaves these open. Each rule below is the one the service implements. The flows are drawn in [docs/LLD.md](docs/LLD.md).
+The brief leaves these open. Each rule below is the one the service implements.
 
 **Carts and prices**
 
@@ -262,7 +262,7 @@ The brief leaves these open. Each rule below is the one the service implements. 
 | `FOR UPDATE` on the cart | Retries all try to insert an order; `uq_orders_cart_id` refuses four of them with a 500 | `test_concurrent_retries_of_one_cart_make_one_order` |
 | `AND redeemed_at IS NULL` | Both checkouts redeem the coupon; `uq_orders_coupon_code` refuses the second with a 500 | `test_concurrent_checkouts_redeem_a_coupon_once` |
 
-The decrement is relative (`UPDATE products SET stock = stock - quantity`), as the LLD specifies, never a number worked out from the stock read earlier. The first version of checkout wrote the worked-out number. With the lock that is correct, but without it the five writes overwrote each other, `CHECK stock >= 0` never fired, and all five orders were placed for one unit. With the relative write, every row in this table ends in refused requests instead of bad data. `test_stock_write_is_relative_so_a_stale_read_cannot_oversell` fails if the write goes back to a worked-out number. The race tests were run against each of these broken versions and failed, so they test the locks and not the timing.
+The decrement is relative (`UPDATE products SET stock = stock - quantity`), as the design specified, never a number worked out from the stock read earlier. The first version of checkout wrote the worked-out number. With the lock that is correct, but without it the five writes overwrote each other, `CHECK stock >= 0` never fired, and all five orders were placed for one unit. With the relative write, every row in this table ends in refused requests instead of bad data. `test_stock_write_is_relative_so_a_stale_read_cannot_oversell` fails if the write goes back to a worked-out number. The race tests were run against each of these broken versions and failed, so they test the locks and not the timing.
 
 **How the race tests force the overlap.** The test holds the contested lock on its own session, starts the requests in threads, and waits until Postgres reports that all of them are blocked on a lock. Then it commits to release them together. The requests really run at the same time on the server's thread pool, because the routes are sync `def` functions.
 
@@ -287,14 +287,14 @@ Example: a $19.99 order with a 10% coupon. The exact discount is $1.999, so the 
 
 ## Error model
 
-The full list of codes, with the details each one carries, is in [docs/API.md](docs/API.md#errors).
+The full list of codes and their HTTP statuses is `ErrorCode` and `HTTP_STATUS` in `app/domain/errors.py`. The OpenAPI page at `/docs` lists the codes each endpoint can return.
 
 - **One shape for every error:** `{"error": {"code", "message", "details"}}`. That includes validation errors, unknown routes (404) and wrong methods (405), which FastAPI would otherwise return as `{"detail": ...}`, and unexpected failures (500 `INTERNAL_ERROR`), which would otherwise be plain text. A client needs one parser.
 - **A 500 says nothing about the cause.** Its message is fixed and its `details` are empty, so no internal information (SQL, file paths, secrets) leaks to a client. The traceback still goes to the server log.
 - **`code` is the contract.** Codes are stable upper-case names in `ErrorCode` (`app/domain/errors.py`). `message` is for people and can change. `details` carries what a client needs to act, such as `requested` and `available` for `INSUFFICIENT_STOCK`.
 - **The status says what kind of failure it is.** 404: the id in the path does not exist. 422: the input can never be valid as sent. 409: the input is valid, but conflicts with the current state (out of stock, cart already checked out), so it may succeed later. The mapping from code to status is one table, `HTTP_STATUS`, next to the codes.
 - **Services raise, `main.py` translates.** A service raises `DomainError(code, message, details)`, and one exception handler turns it into the response. Services know nothing about HTTP, and routes have no error handling of their own.
-- **Errors are checked in a fixed order**, so a request with two problems always gets the same code. For a cart change: validation, then cart exists, then cart is open, then product exists, then stock. `docs/API.md` lists the order for each endpoint.
+- **Errors are checked in a fixed order**, so a request with two problems always gets the same code. For a cart change: validation, then cart exists, then cart is open, then product exists, then stock.
 - **Validation is strict where it matters.** `quantity` must be a JSON integer: `true`, `"2"` and `1.5` are refused instead of being read as 1 or 2. Product ids are limited to the `BIGINT` range, so a huge id is a 422 instead of a database error.
 - **OpenAPI shows the real shape.** Each route declares its codes through `error_responses()`, which also replaces FastAPI's default 422 schema.
 
@@ -307,9 +307,9 @@ Rejected: plain FastAPI `HTTPException(detail=...)`. Its 422 shape is different 
 - Products, carts (create, view, set an item, remove an item), checkout with an optional coupon and an optional expected subtotal, and order lookup.
 - Admin: coupon generation by milestone, coupon list, the summary report, price and stock changes, and the coupon settings (`GET /admin/config`).
 - A reviewer UI at `/ui/` that runs each requirement of the brief as a check and shows the evidence (see "A reviewer UI").
-- One error shape with a stable code for every failure, listed in `docs/API.md`.
+- One error shape with a stable code for every failure, listed in `app/domain/errors.py` and on the OpenAPI page at `/docs`.
 - Tests against a real Postgres, including race tests for oversell, checkout retries, coupon redemption, coupon generation and restocks, a rollback test, a report snapshot test and order snapshot tests. Each race test was run once against a version with its lock removed, and failed.
-- A load test (`make load`, [docs/LOAD_TEST.md](docs/LOAD_TEST.md)) that fires hundreds of checkouts, retries, lost responses, coupon redemptions and restocks at once at a running server with one or more workers, then checks every invariant through the API. Every invariant held in every run, up to 12 workers and 500 concurrent carts.
+- A load test (`make load`, `scripts/load_test.py`) that fires hundreds of checkouts, retries, lost responses, coupon redemptions and restocks at once at a running server with one or more workers, then checks every invariant through the API. Every invariant held in every run, up to 12 workers and 500 concurrent carts.
 
 **Deferred on purpose.** Each of these is real work that the brief does not need, and each would add code that has to be explained:
 
@@ -341,7 +341,7 @@ Rejected: plain FastAPI `HTTPException(detail=...)`. Its 422 shape is different 
 
 ## AI use
 
-Claude Code was used for most of the typing: scaffolding the project, drafting the design in `docs/LLD.md`, writing the code and tests, and drafting these documents. The work went in a fixed order: the business rules in `docs/LLD.md` were reviewed and approved before any endpoint code, each feature was planned and the plan approved before code, and every commit was reviewed. `CLAUDE.md` records the rules the AI had to follow. The most important of them is that a race test must be run once with its lock removed and must fail, because a race test that passes either way proves nothing.
+Claude Code was used for most of the typing: scaffolding the project, drafting the low-level design, writing the code and tests, and drafting these documents. The work went in a fixed order: the business rules in the design were reviewed and approved before any endpoint code, each feature was planned and the plan approved before code, and every commit was reviewed. `CLAUDE.md` records the rules the AI had to follow. The most important of them is that a race test must be run once with its lock removed and must fail, because a race test that passes either way proves nothing.
 
 That rule caught or prevented real mistakes:
 
